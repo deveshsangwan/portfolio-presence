@@ -194,9 +194,6 @@ async function writeConsumerFiles(dir: string) {
     path.join(dir, "package.json"),
     JSON.stringify(
       {
-        dependencies: {
-          react: "19.2.7"
-        },
         name: "portfolio-presence-consumer",
         private: true,
         type: "module"
@@ -368,8 +365,7 @@ async function writeConsumerFiles(dir: string) {
         definePresence,
         listeningEventSource,
         memoryStore,
-        playedEventSource,
-        wakatimeSource
+        playedEventSource
       } from "portfolio-presence";
       import {
         createListeningIngestHandler,
@@ -405,8 +401,8 @@ async function writeConsumerFiles(dir: string) {
       const readResponse = await GET();
       const snapshot = await readResponse.json();
 
-      if (typeof usePresence !== "function" || typeof wakatimeSource !== "function") {
-        throw new Error("Package exports did not load.");
+      if (typeof usePresence !== "function") {
+        throw new Error("The React hook did not load.");
       }
 
       if (writeResponse.status !== 201 || snapshot.cards[0]?.title !== "MCOC") {

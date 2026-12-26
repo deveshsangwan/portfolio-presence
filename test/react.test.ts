@@ -103,17 +103,27 @@ const completeSnapshot: PresenceSnapshot = {
 };
 
 const presenceKinds = ["building", "playing", "listening"] as const;
+const activity = { label: "Activity", source: "custom", title: "Example" };
+const optionalFieldsByKind = {
+  building: ["description", "repo"],
+  playing: ["device", "platform"],
+  listening: ["album", "artist", "image", "isNowPlaying"]
+};
 
-interface HookProbeProps {
+interface HookProps {
   endpoint?: string;
-  onRender?: (result: UsePresenceResult) => void;
   options?: UsePresenceOptions;
   refreshOnLayout?: boolean;
 }
 
+interface HookProbeProps extends HookProps {
+  onRender: (result: UsePresenceResult) => void;
+}
+
 interface HookRender {
   container: HTMLDivElement;
-  rerender: (props: HookProbeProps) => Promise<void>;
+  readonly result: UsePresenceResult;
+  rerender: (props: HookProps) => Promise<void>;
   unmount: () => Promise<void>;
 }
 
@@ -137,7 +147,7 @@ function HookProbe({
   const result = usePresence(endpoint, options);
 
   useLayoutEffect(() => {
-    onRender?.(result);
+    onRender(result);
   }, [onRender, result]);
 
   useLayoutEffect(() => {
@@ -157,7 +167,7 @@ function HookProbe({
 }
 
 async function renderHook(
-  props: HookProbeProps,
+  props: HookProps,
   renderOptions: HookRenderOptions = {}
 ): Promise<HookRender> {
   const container = document.createElement("div");
@@ -165,9 +175,15 @@ async function renderHook(
   document.body.append(container);
   mountedRoots.add(root);
 
-  const rerender = async (nextProps: HookProbeProps) => {
+  let latestResult: UsePresenceResult | undefined;
+  const onRender = (result: UsePresenceResult) => {
+    latestResult = result;
+  };
+
+  const rerender = async (nextProps: HookProps) => {
     await act(async () => {
-      const probe = createElement(HookProbe, nextProps);
+      const probe = createElement(HookProbe, { ...nextProps, onRender });
+
       root.render(
         renderOptions.strictMode
           ? createElement(StrictMode, null, probe)
@@ -180,6 +196,13 @@ async function renderHook(
 
   return {
     container,
+    get result() {
+      if (!latestResult) {
+        throw new Error("The hook probe has not rendered.");
+      }
+
+      return latestResult;
+    },
     rerender,
     unmount: async () => {
       await act(async () => {
@@ -204,11 +227,8 @@ function readHookState(container: HTMLElement) {
   };
 }
 
-function createSnapshotResponse(snapshot: unknown) {
-  return new Response(JSON.stringify(snapshot), {
-    headers: { "content-type": "application/json" },
-    status: 200
-  });
+function mockVisibility() {
+  return vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
 }
 
 function createDeferred<TValue>(): Deferred<TValue> {
@@ -220,16 +240,6 @@ function createDeferred<TValue>(): Deferred<TValue> {
   });
 
   return { promise, resolve };
-}
-
-function requireHookResult(
-  result: UsePresenceResult | undefined
-): UsePresenceResult {
-  if (!result) {
-    throw new Error("The hook probe has not rendered.");
-  }
-
-  return result;
 }
 
 afterEach(async () => {
@@ -248,9 +258,7 @@ afterEach(async () => {
 describe("usePresence", () => {
   it("starts with a server snapshot without requesting it again", async () => {
     const fetcher = vi.fn<typeof fetch>();
-    const rendered = await renderHook({
-      options: { fetcher, initialSnapshot }
-    });
+    const rendered = await renderHook({ options: { fetcher, initialSnapshot } });
 
     expect(readHookState(rendered.container)).toEqual({
       generatedAt: initialSnapshot.generatedAt,
@@ -261,7 +269,7 @@ describe("usePresence", () => {
 
   it("revalidates a server snapshot on mount when requested", async () => {
     const fetcher = vi.fn<typeof fetch>().mockResolvedValue(
-      createSnapshotResponse(refreshedSnapshot)
+      Response.json(refreshedSnapshot)
     );
     const rendered = await renderHook({
       options: {
@@ -317,48 +325,37 @@ describe("usePresence", () => {
       name: `an invalid card ${JSON.stringify(card)}`,
       body: { ...refreshedSnapshot, cards: [card] }
     })),
+    ...[undefined, null, 42].map((kind) => ({
+      name: `a card with kind ${JSON.stringify(kind)}`,
+      body: {
+        ...refreshedSnapshot,
+        cards: [...refreshedSnapshot.cards, { kind, ...activity }]
+      }
+    })),
     ...presenceKinds.flatMap((kind) =>
-      ["kind", "label", "title", "source"].flatMap((field) =>
+      ["label", "title", "source"].flatMap((field) =>
         [undefined, null, 42].map((value) => ({
           name: `a ${kind} card with ${field} ${JSON.stringify(value)}`,
           body: {
             ...refreshedSnapshot,
             cards: [
               ...refreshedSnapshot.cards,
-              { kind, label: "Activity", source: "custom", title: "Example", [field]: value }
+              { kind, ...activity, [field]: value }
             ]
           }
         }))
       )
     ),
     ...presenceKinds.flatMap((kind) =>
-      ["href", "updatedAt", "stale"].flatMap((field) =>
+      ["href", "updatedAt", "stale", ...optionalFieldsByKind[kind]].flatMap((field) =>
         [null, 42].map((value) => ({
           name: `a ${kind} card with ${field} ${JSON.stringify(value)}`,
           body: {
             ...refreshedSnapshot,
-            cards: [{ kind, label: "Activity", source: "custom", title: "Example", [field]: value }]
+            cards: [{ kind, ...activity, [field]: value }]
           }
         }))
       )
-    ),
-    ...[
-      { kind: "building", field: "description" },
-      { kind: "building", field: "repo" },
-      { kind: "playing", field: "device" },
-      { kind: "playing", field: "platform" },
-      { kind: "listening", field: "album" },
-      { kind: "listening", field: "artist" },
-      { kind: "listening", field: "image" },
-      { kind: "listening", field: "isNowPlaying" }
-    ].flatMap(({ kind, field }) =>
-      [null, 42].map((value) => ({
-        name: `a ${kind} card with ${field} ${JSON.stringify(value)}`,
-        body: {
-          ...refreshedSnapshot,
-          cards: [{ kind, label: "Activity", source: "custom", title: "Example", [field]: value }]
-        }
-      }))
     ),
     ...[null, [], "metadata", 42].map((metadata) => ({
       name: `invalid metadata ${JSON.stringify(metadata)}`,
@@ -393,17 +390,12 @@ describe("usePresence", () => {
   ])("rejects a malformed successful response containing $name", async ({ body }) => {
     const fetcher = vi
       .fn<typeof fetch>()
-      .mockResolvedValueOnce(createSnapshotResponse(body))
-      .mockResolvedValueOnce(createSnapshotResponse(postVisibleSnapshot));
-    let hookResult: UsePresenceResult | undefined;
-    await renderHook({
-      onRender: (result) => {
-        hookResult = result;
-      },
+      .mockResolvedValueOnce(Response.json(body))
+      .mockResolvedValueOnce(Response.json(postVisibleSnapshot));
+    const rendered = await renderHook({
       options: { fetcher, initialSnapshot, revalidateOnMount: true }
     });
-
-    const result = requireHookResult(hookResult);
+    const result = rendered.result;
 
     expect(result.snapshot).toBe(initialSnapshot);
     expect(result.status).toBe("error");
@@ -413,7 +405,7 @@ describe("usePresence", () => {
       await result.refresh();
     });
 
-    expect(requireHookResult(hookResult)).toMatchObject({
+    expect(rendered.result).toMatchObject({
       error: null,
       snapshot: postVisibleSnapshot,
       status: "success"
@@ -457,16 +449,10 @@ describe("usePresence", () => {
       }
     }))
   ])("accepts a successful response containing $name", async ({ body }) => {
-    const fetcher = vi.fn<typeof fetch>().mockResolvedValue(createSnapshotResponse(body));
-    let hookResult: UsePresenceResult | undefined;
-    await renderHook({
-      onRender: (result) => {
-        hookResult = result;
-      },
-      options: { fetcher }
-    });
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValue(Response.json(body));
+    const rendered = await renderHook({ options: { fetcher } });
 
-    expect(requireHookResult(hookResult)).toMatchObject({
+    expect(rendered.result).toMatchObject({
       error: null,
       snapshot: body,
       status: "success"
@@ -476,27 +462,21 @@ describe("usePresence", () => {
   it("reports a malformed initial response without creating a snapshot and can retry", async () => {
     const fetcher = vi
       .fn<typeof fetch>()
-      .mockResolvedValueOnce(createSnapshotResponse({ error: "unavailable" }))
-      .mockResolvedValueOnce(createSnapshotResponse(completeSnapshot));
-    let hookResult: UsePresenceResult | undefined;
-    await renderHook({
-      onRender: (result) => {
-        hookResult = result;
-      },
-      options: { fetcher }
-    });
+      .mockResolvedValueOnce(Response.json({ error: "unavailable" }))
+      .mockResolvedValueOnce(Response.json(completeSnapshot));
+    const rendered = await renderHook({ options: { fetcher } });
 
-    expect(requireHookResult(hookResult)).toMatchObject({
+    expect(rendered.result).toMatchObject({
       error: expect.any(Error),
       snapshot: null,
       status: "error"
     });
 
     await act(async () => {
-      await requireHookResult(hookResult).refresh();
+      await rendered.result.refresh();
     });
 
-    expect(requireHookResult(hookResult)).toMatchObject({
+    expect(rendered.result).toMatchObject({
       error: null,
       snapshot: completeSnapshot,
       status: "success"
@@ -506,7 +486,7 @@ describe("usePresence", () => {
   it.each([
     {
       name: "a malformed snapshot",
-      createResponse: () => createSnapshotResponse({ error: "unavailable" })
+      createResponse: () => Response.json({ error: "unavailable" })
     },
     {
       name: "an HTTP failure",
@@ -526,25 +506,21 @@ describe("usePresence", () => {
   ])("retains the latest fetched snapshot after $name and recovers", async ({ createResponse }) => {
     const fetcher = vi
       .fn<typeof fetch>()
-      .mockResolvedValueOnce(createSnapshotResponse(completeSnapshot))
+      .mockResolvedValueOnce(Response.json(completeSnapshot))
       .mockResolvedValueOnce(createResponse())
-      .mockResolvedValueOnce(createSnapshotResponse(postVisibleSnapshot));
-    let hookResult: UsePresenceResult | undefined;
-    await renderHook({
-      onRender: (result) => {
-        hookResult = result;
-      },
+      .mockResolvedValueOnce(Response.json(postVisibleSnapshot));
+    const rendered = await renderHook({
       options: { fetcher, initialSnapshot, revalidateOnMount: true }
     });
-    const fetchedSnapshot = requireHookResult(hookResult).snapshot;
+    const fetchedSnapshot = rendered.result.snapshot;
 
     expect(fetchedSnapshot).toEqual(completeSnapshot);
 
     await act(async () => {
-      await requireHookResult(hookResult).refresh();
+      await rendered.result.refresh();
     });
 
-    const failedResult = requireHookResult(hookResult);
+    const failedResult = rendered.result;
 
     expect(failedResult.snapshot).toBe(fetchedSnapshot);
     expect(failedResult.status).toBe("error");
@@ -554,7 +530,7 @@ describe("usePresence", () => {
       await failedResult.refresh();
     });
 
-    expect(requireHookResult(hookResult)).toMatchObject({
+    expect(rendered.result).toMatchObject({
       error: null,
       snapshot: postVisibleSnapshot,
       status: "success"
@@ -590,7 +566,7 @@ describe("usePresence", () => {
 
   it("lets consumers refresh during their layout effect", async () => {
     const fetcher = vi.fn<typeof fetch>().mockResolvedValue(
-      createSnapshotResponse(refreshedSnapshot)
+      Response.json(refreshedSnapshot)
     );
     const rendered = await renderHook({
       options: { fetcher, initialSnapshot },
@@ -613,12 +589,8 @@ describe("usePresence", () => {
         ? firstResponse.promise
         : replayResponse.promise;
     });
-    let hookResult: UsePresenceResult | undefined;
     const rendered = await renderHook(
       {
-        onRender: (result) => {
-          hookResult = result;
-        },
         options: { fetcher, initialSnapshot },
         refreshOnLayout: true
       },
@@ -629,11 +601,11 @@ describe("usePresence", () => {
     expect(requestSignals[0]?.aborted).toBe(true);
     expect(requestSignals[1]?.aborted).toBe(false);
 
-    const replayRequest = requireHookResult(hookResult).refresh();
+    const replayRequest = rendered.result.refresh();
     await act(async () => {
-      replayResponse.resolve(createSnapshotResponse(refreshedSnapshot));
+      replayResponse.resolve(Response.json(refreshedSnapshot));
       await replayRequest;
-      firstResponse.resolve(createSnapshotResponse(initialSnapshot));
+      firstResponse.resolve(Response.json(initialSnapshot));
       await Promise.resolve();
     });
     expect(readHookState(rendered.container).generatedAt).toBe(
@@ -643,11 +615,9 @@ describe("usePresence", () => {
 
   it("fetches on mount when no server snapshot is available", async () => {
     const fetcher = vi.fn<typeof fetch>().mockResolvedValue(
-      createSnapshotResponse(initialSnapshot)
+      Response.json(initialSnapshot)
     );
-    const rendered = await renderHook({
-      options: { fetcher, revalidateOnMount: false }
-    });
+    const rendered = await renderHook({ options: { fetcher, revalidateOnMount: false } });
 
     expect(fetcher).toHaveBeenCalledOnce();
     expect(readHookState(rendered.container)).toEqual({
@@ -659,7 +629,7 @@ describe("usePresence", () => {
   it("does not refetch on each render with an inline fetcher", async () => {
     const fetcher = vi
       .fn<typeof fetch>()
-      .mockResolvedValueOnce(createSnapshotResponse(initialSnapshot))
+      .mockResolvedValueOnce(Response.json(initialSnapshot))
       .mockReturnValue(createDeferred<Response>().promise);
 
     function InlineFetcherProbe() {
@@ -686,21 +656,15 @@ describe("usePresence", () => {
     const response = createDeferred<Response>();
     const first = vi.fn<typeof fetch>().mockReturnValue(response.promise);
     const second = vi.fn<typeof fetch>().mockResolvedValue(
-      createSnapshotResponse(refreshedSnapshot)
+      Response.json(refreshedSnapshot)
     );
-    let hookResult: UsePresenceResult | undefined;
-    const rendered = await renderHook({
-      options: { fetcher: first },
-      onRender: (result) => {
-        hookResult = result;
-      }
-    });
-    const { refresh } = requireHookResult(hookResult);
+    const rendered = await renderHook({ options: { fetcher: first } });
+    const { refresh } = rendered.result;
 
     await rendered.rerender({ options: { fetcher: second } });
 
     await act(async () => {
-      response.resolve(createSnapshotResponse(initialSnapshot));
+      response.resolve(Response.json(initialSnapshot));
     });
 
     expect(readHookState(rendered.container).generatedAt).toBe(
@@ -721,14 +685,11 @@ describe("usePresence", () => {
 
   it("pauses interval refreshes while hidden and restarts when visible", async () => {
     vi.useFakeTimers();
-    let visibilityState: DocumentVisibilityState = "visible";
-    vi.spyOn(document, "visibilityState", "get").mockImplementation(
-      () => visibilityState
-    );
+    const visibility = mockVisibility();
     const fetcher = vi
       .fn<typeof fetch>()
       .mockImplementation(async () =>
-        createSnapshotResponse(refreshedSnapshot)
+        Response.json(refreshedSnapshot)
       );
     await renderHook({
       options: {
@@ -743,14 +704,14 @@ describe("usePresence", () => {
     });
     expect(fetcher).toHaveBeenCalledTimes(1);
 
-    visibilityState = "hidden";
+    visibility.mockReturnValue("hidden");
     await act(async () => {
       document.dispatchEvent(new Event("visibilitychange"));
       await vi.advanceTimersByTimeAsync(5_000);
     });
     expect(fetcher).toHaveBeenCalledTimes(1);
 
-    visibilityState = "visible";
+    visibility.mockReturnValue("visible");
     await act(async () => {
       document.dispatchEvent(new Event("visibilitychange"));
     });
@@ -768,48 +729,39 @@ describe("usePresence", () => {
   });
 
   it("refreshes after visibility returns when earlier work is still active", async () => {
-    let visibilityState: DocumentVisibilityState = "visible";
-    vi.spyOn(document, "visibilityState", "get").mockImplementation(
-      () => visibilityState
-    );
+    const visibility = mockVisibility();
     const preHideResponse = createDeferred<Response>();
     const postVisibleResponse = createDeferred<Response>();
     const fetcher = vi
       .fn<typeof fetch>()
       .mockReturnValueOnce(preHideResponse.promise)
       .mockReturnValueOnce(postVisibleResponse.promise);
-    let hookResult: UsePresenceResult | undefined;
-    const rendered = await renderHook({
-      onRender: (result) => {
-        hookResult = result;
-      },
-      options: { fetcher, initialSnapshot }
-    });
+    const rendered = await renderHook({ options: { fetcher, initialSnapshot } });
     let preHideRequest: Promise<void> | undefined;
     await act(async () => {
-      preHideRequest = requireHookResult(hookResult).refresh();
+      preHideRequest = rendered.result.refresh();
       await Promise.resolve();
     });
 
     await act(async () => {
-      visibilityState = "hidden";
+      visibility.mockReturnValue("hidden");
       document.dispatchEvent(new Event("visibilitychange"));
-      visibilityState = "visible";
+      visibility.mockReturnValue("visible");
       document.dispatchEvent(new Event("visibilitychange"));
     });
 
     expect(fetcher).toHaveBeenCalledOnce();
 
     await act(async () => {
-      preHideResponse.resolve(createSnapshotResponse(refreshedSnapshot));
+      preHideResponse.resolve(Response.json(refreshedSnapshot));
       await preHideRequest;
     });
 
     expect(fetcher).toHaveBeenCalledTimes(2);
 
-    const postVisibleRequest = requireHookResult(hookResult).refresh();
+    const postVisibleRequest = rendered.result.refresh();
     await act(async () => {
-      postVisibleResponse.resolve(createSnapshotResponse(postVisibleSnapshot));
+      postVisibleResponse.resolve(Response.json(postVisibleSnapshot));
       await postVisibleRequest;
     });
     expect(readHookState(rendered.container).generatedAt).toBe(
@@ -819,7 +771,7 @@ describe("usePresence", () => {
 
   it("refreshes when the window regains focus", async () => {
     const fetcher = vi.fn<typeof fetch>().mockResolvedValue(
-      createSnapshotResponse(refreshedSnapshot)
+      Response.json(refreshedSnapshot)
     );
     await renderHook({ options: { fetcher, initialSnapshot } });
 
@@ -831,33 +783,24 @@ describe("usePresence", () => {
   });
 
   it("drops queued visibility work when the page hides again", async () => {
-    let visibilityState: DocumentVisibilityState = "visible";
-    vi.spyOn(document, "visibilityState", "get").mockImplementation(
-      () => visibilityState
-    );
+    const visibility = mockVisibility();
     const response = createDeferred<Response>();
     const fetcher = vi.fn<typeof fetch>().mockReturnValue(response.promise);
-    let hookResult: UsePresenceResult | undefined;
-    await renderHook({
-      onRender: (result) => {
-        hookResult = result;
-      },
-      options: { fetcher, initialSnapshot }
-    });
+    const rendered = await renderHook({ options: { fetcher, initialSnapshot } });
     let request: Promise<void> | undefined;
     await act(async () => {
-      request = requireHookResult(hookResult).refresh();
+      request = rendered.result.refresh();
       await Promise.resolve();
     });
 
     await act(async () => {
-      visibilityState = "hidden";
+      visibility.mockReturnValue("hidden");
       document.dispatchEvent(new Event("visibilitychange"));
-      visibilityState = "visible";
+      visibility.mockReturnValue("visible");
       document.dispatchEvent(new Event("visibilitychange"));
-      visibilityState = "hidden";
+      visibility.mockReturnValue("hidden");
       document.dispatchEvent(new Event("visibilitychange"));
-      response.resolve(createSnapshotResponse(refreshedSnapshot));
+      response.resolve(Response.json(refreshedSnapshot));
       await request;
     });
 
@@ -865,18 +808,15 @@ describe("usePresence", () => {
   });
 
   it("shares the return refresh when focus arrives before visibility", async () => {
-    let visibilityState: DocumentVisibilityState = "visible";
-    vi.spyOn(document, "visibilityState", "get").mockImplementation(
-      () => visibilityState
-    );
+    const visibility = mockVisibility();
     const response = createDeferred<Response>();
     const fetcher = vi.fn<typeof fetch>().mockReturnValue(response.promise);
     const rendered = await renderHook({ options: { fetcher, initialSnapshot } });
 
     await act(async () => {
-      visibilityState = "hidden";
+      visibility.mockReturnValue("hidden");
       document.dispatchEvent(new Event("visibilitychange"));
-      visibilityState = "visible";
+      visibility.mockReturnValue("visible");
       window.dispatchEvent(new Event("focus"));
     });
 
@@ -889,7 +829,7 @@ describe("usePresence", () => {
     expect(fetcher).toHaveBeenCalledOnce();
 
     await act(async () => {
-      response.resolve(createSnapshotResponse(refreshedSnapshot));
+      response.resolve(Response.json(refreshedSnapshot));
     });
 
     expect(fetcher).toHaveBeenCalledOnce();
@@ -900,7 +840,7 @@ describe("usePresence", () => {
 
   it("shares endpoint revalidation with a consumer layout refresh", async () => {
     const fetcher = vi.fn<typeof fetch>().mockImplementation(async () =>
-      createSnapshotResponse(refreshedSnapshot)
+      Response.json(refreshedSnapshot)
     );
     const options = { fetcher, initialSnapshot };
     const rendered = await renderHook({
@@ -925,11 +865,7 @@ describe("usePresence", () => {
     vi.useFakeTimers();
     const response = createDeferred<Response>();
     const fetcher = vi.fn<typeof fetch>().mockReturnValue(response.promise);
-    let hookResult: UsePresenceResult | undefined;
-    await renderHook({
-      onRender: (result) => {
-        hookResult = result;
-      },
+    const rendered = await renderHook({
       options: {
         fetcher,
         initialSnapshot,
@@ -939,7 +875,7 @@ describe("usePresence", () => {
 
     let manualRefresh: Promise<void> | undefined;
     await act(async () => {
-      manualRefresh = requireHookResult(hookResult).refresh();
+      manualRefresh = rendered.result.refresh();
       await vi.advanceTimersByTimeAsync(1_000);
       window.dispatchEvent(new Event("focus"));
       document.dispatchEvent(new Event("visibilitychange"));
@@ -948,7 +884,7 @@ describe("usePresence", () => {
     expect(fetcher).toHaveBeenCalledOnce();
 
     await act(async () => {
-      response.resolve(createSnapshotResponse(refreshedSnapshot));
+      response.resolve(Response.json(refreshedSnapshot));
       await manualRefresh;
     });
 
@@ -957,17 +893,10 @@ describe("usePresence", () => {
 
   it("refreshes the current endpoint through a callback saved before a switch", async () => {
     const fetcher = vi.fn<typeof fetch>().mockImplementation(async (input) =>
-      createSnapshotResponse(input === "/first" ? initialSnapshot : refreshedSnapshot)
+      Response.json(input === "/first" ? initialSnapshot : refreshedSnapshot)
     );
-    let hookResult: UsePresenceResult | undefined;
-    const rendered = await renderHook({
-      endpoint: "/first",
-      options: { fetcher },
-      onRender: (result) => {
-        hookResult = result;
-      }
-    });
-    const { refresh } = requireHookResult(hookResult);
+    const rendered = await renderHook({ endpoint: "/first", options: { fetcher } });
+    const { refresh } = rendered.result;
 
     await rendered.rerender({ endpoint: "/second", options: { fetcher } });
     expect(readHookState(rendered.container).generatedAt).toBe(
@@ -994,32 +923,20 @@ describe("usePresence", () => {
     const fetcher = vi.fn<typeof fetch>().mockImplementation((input) =>
       input === "/first" ? firstResponse.promise : secondResponse.promise
     );
-    let hookResult: UsePresenceResult | undefined;
-    const onRender = (result: UsePresenceResult) => {
-      hookResult = result;
-    };
     const options = {
       fetcher,
       initialSnapshot,
       revalidateOnMount: true
     };
-    const rendered = await renderHook({
-      endpoint: "/first",
-      onRender,
-      options
-    });
-    const firstRequest = requireHookResult(hookResult).refresh();
+    const rendered = await renderHook({ endpoint: "/first", options });
+    const firstRequest = rendered.result.refresh();
 
-    await rendered.rerender({
-      endpoint: "/second",
-      onRender,
-      options
-    });
-    const secondRequest = requireHookResult(hookResult).refresh();
+    await rendered.rerender({ endpoint: "/second", options });
+    const secondRequest = rendered.result.refresh();
     expect(fetcher).toHaveBeenCalledTimes(2);
 
     await act(async () => {
-      secondResponse.resolve(createSnapshotResponse(refreshedSnapshot));
+      secondResponse.resolve(Response.json(refreshedSnapshot));
       await secondRequest;
     });
     expect(readHookState(rendered.container).generatedAt).toBe(
@@ -1027,7 +944,7 @@ describe("usePresence", () => {
     );
 
     await act(async () => {
-      firstResponse.resolve(createSnapshotResponse(initialSnapshot));
+      firstResponse.resolve(Response.json(initialSnapshot));
       await firstRequest;
     });
     expect(readHookState(rendered.container).generatedAt).toBe(
@@ -1036,10 +953,7 @@ describe("usePresence", () => {
   });
 
   it("drops queued visibility work when the endpoint changes", async () => {
-    let visibilityState: DocumentVisibilityState = "visible";
-    vi.spyOn(document, "visibilityState", "get").mockImplementation(
-      () => visibilityState
-    );
+    const visibility = mockVisibility();
     const firstResponse = createDeferred<Response>();
     const secondResponse = createDeferred<Response>();
     let firstEndpointCalls = 0;
@@ -1048,52 +962,40 @@ describe("usePresence", () => {
         firstEndpointCalls += 1;
         return firstEndpointCalls === 1
           ? firstResponse.promise
-          : Promise.resolve(createSnapshotResponse(initialSnapshot));
+          : Promise.resolve(Response.json(initialSnapshot));
       }
 
       return secondResponse.promise;
     });
-    let hookResult: UsePresenceResult | undefined;
-    const onRender = (result: UsePresenceResult) => {
-      hookResult = result;
-    };
     const options = { fetcher, initialSnapshot };
-    const rendered = await renderHook({
-      endpoint: "/first",
-      onRender,
-      options
-    });
+    const rendered = await renderHook({ endpoint: "/first", options });
     let firstRequest: Promise<void> | undefined;
     await act(async () => {
-      firstRequest = requireHookResult(hookResult).refresh();
+      firstRequest = rendered.result.refresh();
       await Promise.resolve();
     });
 
     await act(async () => {
-      visibilityState = "hidden";
+      visibility.mockReturnValue("hidden");
       document.dispatchEvent(new Event("visibilitychange"));
-      visibilityState = "visible";
+      visibility.mockReturnValue("visible");
       document.dispatchEvent(new Event("visibilitychange"));
     });
-    await rendered.rerender({
-      endpoint: "/second",
-      onRender,
-      options
-    });
+    await rendered.rerender({ endpoint: "/second", options });
 
     expect(fetcher.mock.calls.map(([input]) => input)).toEqual([
       "/first",
       "/second"
     ]);
 
-    const secondRequest = requireHookResult(hookResult).refresh();
+    const secondRequest = rendered.result.refresh();
     await act(async () => {
-      secondResponse.resolve(createSnapshotResponse(postVisibleSnapshot));
+      secondResponse.resolve(Response.json(postVisibleSnapshot));
       await secondRequest;
     });
 
     await act(async () => {
-      firstResponse.resolve(createSnapshotResponse(initialSnapshot));
+      firstResponse.resolve(Response.json(initialSnapshot));
       await firstRequest;
       await Promise.resolve();
     });
@@ -1105,46 +1007,35 @@ describe("usePresence", () => {
   });
 
   it("keeps current visibility work queued when an obsolete request settles", async () => {
-    let visibilityState: DocumentVisibilityState = "visible";
-    vi.spyOn(document, "visibilityState", "get").mockImplementation(
-      () => visibilityState
-    );
+    const visibility = mockVisibility();
     const firstResponse = createDeferred<Response>();
     const secondResponse = createDeferred<Response>();
     const fetcher = vi
       .fn<typeof fetch>()
       .mockReturnValueOnce(firstResponse.promise)
       .mockReturnValueOnce(secondResponse.promise)
-      .mockResolvedValueOnce(createSnapshotResponse(postVisibleSnapshot));
-    let hookResult: UsePresenceResult | undefined;
-    const onRender = (result: UsePresenceResult) => {
-      hookResult = result;
-    };
+      .mockResolvedValueOnce(Response.json(postVisibleSnapshot));
     const options = { fetcher, initialSnapshot, revalidateOnMount: true };
-    const rendered = await renderHook({
-      endpoint: "/first",
-      onRender,
-      options
-    });
-    const firstRequest = requireHookResult(hookResult).refresh();
+    const rendered = await renderHook({ endpoint: "/first", options });
+    const firstRequest = rendered.result.refresh();
 
     await act(async () => {
-      visibilityState = "hidden";
+      visibility.mockReturnValue("hidden");
       document.dispatchEvent(new Event("visibilitychange"));
-      visibilityState = "visible";
+      visibility.mockReturnValue("visible");
       document.dispatchEvent(new Event("visibilitychange"));
     });
-    await rendered.rerender({ endpoint: "/second", onRender, options });
-    const secondRequest = requireHookResult(hookResult).refresh();
+    await rendered.rerender({ endpoint: "/second", options });
+    const secondRequest = rendered.result.refresh();
 
     await act(async () => {
-      visibilityState = "hidden";
+      visibility.mockReturnValue("hidden");
       document.dispatchEvent(new Event("visibilitychange"));
-      visibilityState = "visible";
+      visibility.mockReturnValue("visible");
       document.dispatchEvent(new Event("visibilitychange"));
-      firstResponse.resolve(createSnapshotResponse(initialSnapshot));
+      firstResponse.resolve(Response.json(initialSnapshot));
       await firstRequest;
-      secondResponse.resolve(createSnapshotResponse(refreshedSnapshot));
+      secondResponse.resolve(Response.json(refreshedSnapshot));
       await secondRequest;
     });
 
@@ -1164,19 +1055,13 @@ describe("usePresence", () => {
       .mockImplementationOnce(() => {
         throw new Error("The fetcher failed before starting.");
       })
-      .mockResolvedValueOnce(createSnapshotResponse(refreshedSnapshot));
-    let hookResult: UsePresenceResult | undefined;
-    const rendered = await renderHook({
-      onRender: (result) => {
-        hookResult = result;
-      },
-      options: { fetcher }
-    });
+      .mockResolvedValueOnce(Response.json(refreshedSnapshot));
+    const rendered = await renderHook({ options: { fetcher } });
 
     expect(readHookState(rendered.container).status).toBe("error");
 
     await act(async () => {
-      await requireHookResult(hookResult).refresh();
+      await rendered.result.refresh();
     });
 
     expect(fetcher).toHaveBeenCalledTimes(2);
@@ -1198,18 +1083,14 @@ describe("usePresence", () => {
       requestSignal = init?.signal;
       return response.promise;
     });
-    let hookResult: UsePresenceResult | undefined;
     const rendered = await renderHook({
-      onRender: (result) => {
-        hookResult = result;
-      },
       options: {
         fetcher,
         initialSnapshot,
         refreshIntervalMs: 1_000
       }
     });
-    const request = requireHookResult(hookResult).refresh();
+    const request = rendered.result.refresh();
     const focusListener = addWindowListener.mock.calls.find(
       ([eventType]) => eventType === "focus"
     )?.[1];
@@ -1235,7 +1116,7 @@ describe("usePresence", () => {
       window.dispatchEvent(new Event("focus"));
       document.dispatchEvent(new Event("visibilitychange"));
       await vi.advanceTimersByTimeAsync(5_000);
-      response.resolve(createSnapshotResponse(refreshedSnapshot));
+      response.resolve(Response.json(refreshedSnapshot));
       await request;
     });
 
