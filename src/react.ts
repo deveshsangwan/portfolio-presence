@@ -47,10 +47,8 @@ export function usePresence(
     revalidateOnMount: options.revalidateOnMount === true
   });
   const pendingLifecycleRefresh = useRef<ActivePresenceRequest | null>(null);
-  const requestConfig = useRef({
-    endpoint,
-    fetcher: options.fetcher
-  });
+  const currentEndpoint = useRef(endpoint);
+  const currentFetcher = useRef(options.fetcher);
   const requestGeneration = useRef(0);
 
   const cancelActiveRequest = useCallback(() => {
@@ -74,6 +72,8 @@ export function usePresence(
       return activeRequest.current.promise;
     }
 
+    const requestEndpoint = currentEndpoint.current;
+    const requestFetcher = currentFetcher.current;
     const controller = new AbortController();
     const generation = ++requestGeneration.current;
     const isCurrentRequest = () =>
@@ -84,8 +84,8 @@ export function usePresence(
 
     const performRequest = async () => {
       try {
-        const fetcher = options.fetcher ?? fetch;
-        const response = await fetcher(endpoint, {
+        const fetcher = requestFetcher ?? fetch;
+        const response = await fetcher(requestEndpoint, {
           signal: controller.signal
         });
 
@@ -133,7 +133,7 @@ export function usePresence(
     activeRequest.current = { controller, promise };
 
     return promise;
-  }, [endpoint, options.fetcher]);
+  }, []);
 
   const queueLifecycleRefresh = useCallback(() => {
     const request = activeRequest.current;
@@ -171,19 +171,15 @@ export function usePresence(
     };
   }, [cancelActiveRequest]);
 
+  // Inline fetchers change on every render, including renders caused by a response.
+  useLayoutEffect(() => {
+    currentFetcher.current = options.fetcher;
+  }, [options.fetcher]);
+
   // Update request ownership before consumers can refresh in their layout effects.
   useLayoutEffect(() => {
-    const previousConfig = requestConfig.current;
-    const hasRequestConfigChanged =
-      previousConfig.endpoint !== endpoint ||
-      previousConfig.fetcher !== options.fetcher;
-
-    requestConfig.current = {
-      endpoint,
-      fetcher: options.fetcher
-    };
-
-    if (hasRequestConfigChanged) {
+    if (currentEndpoint.current !== endpoint) {
+      currentEndpoint.current = endpoint;
       pendingLifecycleRefresh.current = null;
       cancelActiveRequest();
       void refresh();
@@ -196,7 +192,7 @@ export function usePresence(
     ) {
       void refresh();
     }
-  }, [cancelActiveRequest, endpoint, options.fetcher, refresh]);
+  }, [cancelActiveRequest, endpoint, refresh]);
 
   useEffect(() => {
     let interval: number | undefined;

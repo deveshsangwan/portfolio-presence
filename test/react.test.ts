@@ -144,7 +144,7 @@ function HookProbe({
     if (refreshOnLayout) {
       void result.refresh();
     }
-  }, [refreshOnLayout, result.refresh]);
+  }, [endpoint, refreshOnLayout, result.refresh]);
 
   return createElement(
     "output",
@@ -656,6 +656,69 @@ describe("usePresence", () => {
     });
   });
 
+  it("does not refetch on each render with an inline fetcher", async () => {
+    const fetcher = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(createSnapshotResponse(initialSnapshot))
+      .mockReturnValue(createDeferred<Response>().promise);
+
+    function InlineFetcherProbe() {
+      const { status } = usePresence("/api/presence", {
+        fetcher: (input, init) => fetcher(input, init)
+      });
+
+      return status;
+    }
+
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    mountedRoots.add(root);
+
+    await act(async () => {
+      root.render(createElement(InlineFetcherProbe));
+    });
+
+    expect(fetcher).toHaveBeenCalledOnce();
+    expect(container.textContent).toBe("success");
+  });
+
+  it("finishes active work and uses the replacement fetcher on the next refresh", async () => {
+    const response = createDeferred<Response>();
+    const first = vi.fn<typeof fetch>().mockReturnValue(response.promise);
+    const second = vi.fn<typeof fetch>().mockResolvedValue(
+      createSnapshotResponse(refreshedSnapshot)
+    );
+    let hookResult: UsePresenceResult | undefined;
+    const rendered = await renderHook({
+      options: { fetcher: first },
+      onRender: (result) => {
+        hookResult = result;
+      }
+    });
+    const { refresh } = requireHookResult(hookResult);
+
+    await rendered.rerender({ options: { fetcher: second } });
+
+    await act(async () => {
+      response.resolve(createSnapshotResponse(initialSnapshot));
+    });
+
+    expect(readHookState(rendered.container).generatedAt).toBe(
+      initialSnapshot.generatedAt
+    );
+    expect(second).not.toHaveBeenCalled();
+
+    await act(async () => {
+      await refresh();
+    });
+
+    expect(first).toHaveBeenCalledOnce();
+    expect(second).toHaveBeenCalledOnce();
+    expect(readHookState(rendered.container).generatedAt).toBe(
+      refreshedSnapshot.generatedAt
+    );
+  });
+
   it("pauses interval refreshes while hidden and restarts when visible", async () => {
     vi.useFakeTimers();
     let visibilityState: DocumentVisibilityState = "visible";
@@ -808,30 +871,31 @@ describe("usePresence", () => {
     );
     const response = createDeferred<Response>();
     const fetcher = vi.fn<typeof fetch>().mockReturnValue(response.promise);
-    let hookResult: UsePresenceResult | undefined;
-    await renderHook({
-      onRender: (result) => {
-        hookResult = result;
-      },
-      options: { fetcher, initialSnapshot }
-    });
+    const rendered = await renderHook({ options: { fetcher, initialSnapshot } });
 
     await act(async () => {
       visibilityState = "hidden";
       document.dispatchEvent(new Event("visibilitychange"));
       visibilityState = "visible";
       window.dispatchEvent(new Event("focus"));
-      document.dispatchEvent(new Event("visibilitychange"));
-      await Promise.resolve();
-    });
-    const request = requireHookResult(hookResult).refresh();
-
-    await act(async () => {
-      response.resolve(createSnapshotResponse(refreshedSnapshot));
-      await request;
     });
 
     expect(fetcher).toHaveBeenCalledOnce();
+
+    await act(async () => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+
+    expect(fetcher).toHaveBeenCalledOnce();
+
+    await act(async () => {
+      response.resolve(createSnapshotResponse(refreshedSnapshot));
+    });
+
+    expect(fetcher).toHaveBeenCalledOnce();
+    expect(readHookState(rendered.container).generatedAt).toBe(
+      refreshedSnapshot.generatedAt
+    );
   });
 
   it("shares endpoint revalidation with a consumer layout refresh", async () => {
@@ -887,6 +951,41 @@ describe("usePresence", () => {
       response.resolve(createSnapshotResponse(refreshedSnapshot));
       await manualRefresh;
     });
+
+    expect(fetcher).toHaveBeenCalledOnce();
+  });
+
+  it("refreshes the current endpoint through a callback saved before a switch", async () => {
+    const fetcher = vi.fn<typeof fetch>().mockImplementation(async (input) =>
+      createSnapshotResponse(input === "/first" ? initialSnapshot : refreshedSnapshot)
+    );
+    let hookResult: UsePresenceResult | undefined;
+    const rendered = await renderHook({
+      endpoint: "/first",
+      options: { fetcher },
+      onRender: (result) => {
+        hookResult = result;
+      }
+    });
+    const { refresh } = requireHookResult(hookResult);
+
+    await rendered.rerender({ endpoint: "/second", options: { fetcher } });
+    expect(readHookState(rendered.container).generatedAt).toBe(
+      refreshedSnapshot.generatedAt
+    );
+
+    await act(async () => {
+      await refresh();
+    });
+
+    expect(fetcher.mock.calls.map(([input]) => input)).toEqual([
+      "/first",
+      "/second",
+      "/second"
+    ]);
+    expect(readHookState(rendered.container).generatedAt).toBe(
+      refreshedSnapshot.generatedAt
+    );
   });
 
   it("does not let an obsolete request replace a newer endpoint result", async () => {
