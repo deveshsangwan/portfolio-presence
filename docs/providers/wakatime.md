@@ -41,7 +41,9 @@ represents a space. Aliased links with malformed percent encoding are rejected.
 The source sends the API key through WakaTime's documented HTTP Basic
 authentication header. Store the key in a server-only environment variable.
 Never use it in a Client Component, browser bundle, or `NEXT_PUBLIC_` variable.
-Custom `apiBaseUrl` values must use HTTPS.
+Custom `apiBaseUrl` values must use HTTPS and have no query parameters or
+fragment. Empty trailing `?` and `#` delimiters are stripped before the source
+appends the project path.
 
 WakaTime documents the Projects endpoint and API-key authentication in its
 [official API documentation](https://wakatime.com/developers). The source does

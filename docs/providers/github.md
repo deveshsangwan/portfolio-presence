@@ -10,7 +10,7 @@ Forks and archived repos are skipped by default.
 ```ts
 githubSource({
   username: "deveshsangwan",
-  token: process.env.GITHUB_TOKEN,
+  ...(process.env.GITHUB_TOKEN && { token: process.env.GITHUB_TOKEN }),
   mode: "public",
   excludeRepos: ["old-demo", "deveshsangwan/test-repo"],
   includeForks: false,
@@ -26,11 +26,13 @@ repos.
 
 Use the default allowlist mode when you want to choose exactly which repos can
 appear, or when you want to safely display a private repo with a public label.
+Use `"repo"` for a repo under `username` or `"owner/repo"` for a different owner.
+Empty segments and extra slashes cause a configuration error.
 
 ```ts
 githubSource({
   username: "deveshsangwan",
-  token: process.env.GITHUB_TOKEN,
+  ...(process.env.GITHUB_TOKEN && { token: process.env.GITHUB_TOKEN }),
   repos: [
     "portfolio-presence",
     {
@@ -45,8 +47,13 @@ githubSource({
 
 Public mode only considers public repos owned by `username`. Allowlist mode
 only considers repos listed in `repos`. Private repos are skipped unless
-`allowPrivate: true` is set in allowlist mode. If private repos are enabled,
-provide a public `label` and optional `href` so private names do not leak.
+`allowPrivate: true` is set in allowlist mode. Private cards omit the repository
+name, GitHub URL and description. Their title defaults to `Private project`.
+Supply a public `label` and optional `href` to customize the card.
+
+GitHub must report the repository's visibility. Public mode skips malformed
+rows. Allowlist mode treats a malformed response as a failed request and
+continues with other usable repositories.
 
 ## Recommended Cache
 

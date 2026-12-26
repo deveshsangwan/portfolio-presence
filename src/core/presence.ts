@@ -5,6 +5,7 @@ import {
   type RecoveryCards,
   type ResolutionPlan
 } from "./resolution";
+import { isPresenceCard, isPresenceSnapshot } from "./snapshot";
 import { assertValidTtlSeconds, memoryStore, setStoreValue } from "./store";
 import type {
   FetchLike,
@@ -31,12 +32,17 @@ const DEFAULT_LAST_GOOD_KEY = "portfolio-presence:snapshot:last-good";
 const DEFAULT_CACHE_TTL_SECONDS = 60;
 const PRESENCE_ORDER: PresenceKind[] = ["building", "playing", "listening"];
 
+type EventKind = "playing" | "listening";
+type Revisions = Partial<Record<PresenceKind, string | null>>;
+
 interface SnapshotCacheEntry {
+  revisions?: Revisions;
   expiresAt: string;
   snapshot: PresenceSnapshot;
 }
 
 interface NormalizedCache {
+  revisionKeys: Record<EventKind, string>;
   key: string;
   lastGoodKey: string;
   lastGoodTtlSeconds: number | undefined;
@@ -70,28 +76,30 @@ class Presence implements PresenceClient {
 
   async getSnapshot(options: GetPresenceSnapshotOptions = {}) {
     const now = options.now ?? new Date();
+    const revisions = this.cache ? await readRevisions(this.cache) : {};
 
     if (this.cache?.lastGoodTtlSeconds === 0) {
-      await this.clearLastGoodCards();
+      await this.clearLastGoodCards(revisions);
     }
 
-    if (!options.bypassCache) {
-      const cached = await this.readFreshCache(now);
+    if (!options.bypassCache && this.cache?.ttlSeconds !== 0) {
+      const cached = await this.readFreshCache(now, revisions);
 
       if (cached) {
         return cached;
       }
     }
 
-    const lastGood = await this.readLastGoodCards();
+    const lastGood = await this.readLastGoodCards(revisions);
     const snapshot = await resolvePresenceSnapshot(
       this.resolutionPlan,
       this.createContext(now),
       lastGood
     );
 
-    await this.writeCache(snapshot, now);
-    return snapshot;
+    await this.writeCache(snapshot, now, revisions);
+
+    return structuredClone(snapshot);
   }
 
   async recordPlayed(input: PlayedInput, options: { now?: Date } = {}) {
@@ -109,9 +117,9 @@ class Presence implements PresenceClient {
       this.createContext(options.now ?? new Date())
     );
 
-    await this.invalidateSnapshot();
+    await this.invalidateSnapshot("playing");
 
-    return card;
+    return structuredClone(card);
   }
 
   async recordListening(input: ListeningInput, options: { now?: Date } = {}) {
@@ -129,15 +137,25 @@ class Presence implements PresenceClient {
       this.createContext(options.now ?? new Date())
     );
 
-    await this.invalidateSnapshot();
+    await this.invalidateSnapshot("listening");
 
-    return card;
+    return structuredClone(card);
   }
 
-  private async invalidateSnapshot() {
-    if (this.cache) {
-      await this.cache.store.delete(this.cache.key);
+  private async invalidateSnapshot(kind: EventKind) {
+    if (!this.cache) {
+      return;
     }
+
+    // A delayed write can land after deletion, even in another process.
+    const { key, lastGoodKey, revisionKeys, store } = this.cache;
+    const previous = await readRevision(store, revisionKeys[kind]);
+    await store.set(revisionKeys[kind], crypto.randomUUID());
+
+    await Promise.all([
+      store.delete(key),
+      store.delete(createLastGoodKey(lastGoodKey, kind, previous))
+    ]);
   }
 
   private createContext(now: Date): PresenceContext {
@@ -148,25 +166,44 @@ class Presence implements PresenceClient {
     });
   }
 
-  private async readFreshCache(now: Date) {
+  private async readFreshCache(now: Date, revisions: Revisions) {
     if (!this.cache) {
       return null;
     }
 
     const entry = await this.cache.store.get<SnapshotCacheEntry>(this.cache.key);
 
-    if (!entry) {
+    if (!entry || !isPresenceSnapshot(entry.snapshot)) {
       return null;
     }
 
-    if (new Date(entry.expiresAt).getTime() <= now.getTime()) {
+    if (
+      (entry.revisions?.playing ?? null) !== revisions.playing ||
+      (entry.revisions?.listening ?? null) !== revisions.listening
+    ) {
       return null;
     }
 
-    return entry.snapshot;
+    if (!(Date.parse(entry.expiresAt) > now.getTime())) {
+      return null;
+    }
+
+    for (const card of entry.snapshot.cards) {
+      if (entry.snapshot.sources[card.kind].status === "fallback") {
+        continue;
+      }
+
+      const source = this.resolutionPlan.find((item) => item.kind === card.kind)?.source;
+
+      if (source?.allowsCachedCard && !source.allowsCachedCard(card)) {
+        return null;
+      }
+    }
+
+    return structuredClone(entry.snapshot);
   }
 
-  private async readLastGoodCards(): Promise<RecoveryCards> {
+  private async readLastGoodCards(revisions: Revisions): Promise<RecoveryCards> {
     if (!this.cache || this.cache.lastGoodTtlSeconds === 0) {
       return {};
     }
@@ -174,7 +211,7 @@ class Presence implements PresenceClient {
     const { lastGoodKey, store } = this.cache;
     const storedEntries = await Promise.all(
       this.resolutionPlan.map(async ({ kind }) => ({
-        card: await store.get<PresenceCard>(createLastGoodKey(lastGoodKey, kind)),
+        card: await store.get<PresenceCard>(createLastGoodKey(lastGoodKey, kind, revisions[kind])),
         kind
       }))
     );
@@ -182,21 +219,21 @@ class Presence implements PresenceClient {
     const cards: Partial<Record<PresenceKind, PresenceCard>> = {};
 
     for (const { card, kind } of storedEntries) {
-      if (card) {
+      if (isPresenceCard(card) && card.kind === kind) {
         cards[kind] = card;
       }
     }
 
     const legacySnapshot = await store.get<PresenceSnapshot>(lastGoodKey);
 
-    if (!legacySnapshot) {
+    if (!isPresenceSnapshot(legacySnapshot)) {
       return cards;
     }
 
     // The store cannot preserve a legacy entry's remaining TTL or atomically
     // migrate it without replacing a concurrent fresh write, so only read it.
     for (const { kind } of this.resolutionPlan) {
-      if (cards[kind]) {
+      if (cards[kind] || revisions[kind]) {
         continue;
       }
 
@@ -210,7 +247,7 @@ class Presence implements PresenceClient {
     return cards;
   }
 
-  private async clearLastGoodCards() {
+  private async clearLastGoodCards(revisions: Revisions) {
     if (!this.cache) {
       return;
     }
@@ -220,24 +257,25 @@ class Presence implements PresenceClient {
     await Promise.all([
       store.delete(lastGoodKey),
       ...this.resolutionPlan.map(({ kind }) => {
-        return store.delete(createLastGoodKey(lastGoodKey, kind));
+        return store.delete(createLastGoodKey(lastGoodKey, kind, revisions[kind]));
       })
     ]);
   }
 
-  private async writeCache(snapshot: PresenceSnapshot, now: Date) {
+  private async writeCache(snapshot: PresenceSnapshot, now: Date, revisions: Revisions) {
     if (!this.cache) {
       return;
     }
 
-    const { key, lastGoodKey, lastGoodTtlSeconds, store, ttlSeconds } = this.cache;
+    const { key, lastGoodKey, lastGoodTtlSeconds, revisionKeys, store, ttlSeconds } = this.cache;
 
     await setStoreValue<SnapshotCacheEntry>(
       store,
       key,
       {
-        expiresAt: new Date(now.getTime() + ttlSeconds * 1000).toISOString(),
-        snapshot
+        expiresAt: snapshotExpiry(now, ttlSeconds).toISOString(),
+        revisions,
+        snapshot: structuredClone(snapshot)
       },
       ttlSeconds
     );
@@ -251,14 +289,17 @@ class Presence implements PresenceClient {
     );
 
     await Promise.all(
-      freshCards.map((card) =>
-        setStoreValue(
-          store,
-          createLastGoodKey(lastGoodKey, card.kind),
-          card,
-          lastGoodTtlSeconds
-        )
-      )
+      freshCards.map(async (card) => {
+        const kind = card.kind;
+        const revision = revisions[kind];
+        const recoveryKey = createLastGoodKey(lastGoodKey, kind, revision);
+        await setStoreValue(store, recoveryKey, structuredClone(card), lastGoodTtlSeconds);
+
+        // Retire a superseded write without deleting a newer recording's recovery.
+        if (kind !== "building" && (await readRevision(store, revisionKeys[kind])) !== revision) {
+          await store.delete(recoveryKey);
+        }
+      })
     );
   }
 }
@@ -272,8 +313,27 @@ function normalizePresenceConfig(config: PresenceConfig): NormalizedPresenceConf
   });
 }
 
-function createLastGoodKey(baseKey: string, kind: PresenceKind) {
-  return `${baseKey}:${kind}`;
+async function readRevision(store: PresenceStore, key: string) {
+  const value = await store.get<unknown>(key);
+
+  if (value !== null && typeof value !== "string") {
+    throw new RangeError("An event revision key overlaps another store entry.");
+  }
+
+  return value;
+}
+
+async function readRevisions({ revisionKeys, store }: NormalizedCache) {
+  const [playing, listening] = await Promise.all([
+    readRevision(store, revisionKeys.playing),
+    readRevision(store, revisionKeys.listening)
+  ]);
+
+  return { playing, listening };
+}
+
+function createLastGoodKey(baseKey: string, kind: PresenceKind, revision?: string | null) {
+  return revision ? `${baseKey}:${kind}:${revision}` : `${baseKey}:${kind}`;
 }
 
 function findFreshCard(snapshot: PresenceSnapshot, kind: PresenceKind) {
@@ -305,23 +365,39 @@ function normalizeCache(
   const lastGoodKey = cache?.lastGoodKey ?? DEFAULT_LAST_GOOD_KEY;
   const ttlSeconds = cache?.ttlSeconds ?? DEFAULT_CACHE_TTL_SECONDS;
   const lastGoodTtlSeconds = cache?.lastGoodTtlSeconds;
+  const revisionKeys = {
+    playing: `${key}:revision:playing`,
+    listening: `${key}:revision:listening`
+  };
   const recoveryKeys = [
     lastGoodKey,
     ...PRESENCE_ORDER.map((kind) => createLastGoodKey(lastGoodKey, kind))
   ];
 
-  if (recoveryKeys.includes(key)) {
+  if ([key, ...Object.values(revisionKeys)].some((candidate) => recoveryKeys.includes(candidate))) {
     throw new RangeError("Snapshot cache key must not overlap last-good recovery keys.");
   }
 
   assertValidTtlSeconds(ttlSeconds);
   assertValidTtlSeconds(lastGoodTtlSeconds);
+  snapshotExpiry(new Date(), ttlSeconds);
 
   return {
     key,
     lastGoodKey,
     lastGoodTtlSeconds,
+    revisionKeys,
     store: cache?.store ?? memoryStore(),
     ttlSeconds
   };
+}
+
+function snapshotExpiry(now: Date, ttlSeconds: number) {
+  const expiry = new Date(now.getTime() + ttlSeconds * 1000);
+
+  if (Number.isNaN(expiry.getTime())) {
+    throw new RangeError("ttlSeconds must produce a representable snapshot expiry.");
+  }
+
+  return expiry;
 }

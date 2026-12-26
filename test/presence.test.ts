@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   definePresence,
   githubSource,
@@ -66,6 +66,11 @@ function scriptedSource<TCard extends PresenceCard>(
   outcomes: Array<Error | TCard | null>
 ): PresenceSource<TCard> {
   let outcomeIndex = 0;
+
+  // Resolution catches provider errors, including an exhausted script.
+  onTestFinished(() => {
+    expect(outcomeIndex, `${kind} source calls`).toBe(outcomes.length);
+  });
 
   return {
     kind,
@@ -230,9 +235,9 @@ describe("definePresence", () => {
         });
       }
 
-      const source = scriptedSource<BuildingPresenceCard>("building", "test", [
-        policySourceOutcome(outcome)
-      ]);
+      const source = outcome === "disabled"
+        ? false
+        : scriptedSource<BuildingPresenceCard>("building", "test", [policySourceOutcome(outcome)]);
       const presence = definePresence({
         cache: {
           lastGoodKey: "policy:last-good",
@@ -247,7 +252,7 @@ describe("definePresence", () => {
             }
           : {}),
         sources: {
-          building: outcome === "disabled" ? false : source
+          building: source
         }
       });
 
@@ -671,15 +676,27 @@ describe("definePresence", () => {
 
   it("preserves concurrent fresh updates to different kinds", async () => {
     const store = memoryStore();
+    const arrivals = new Set<"building" | "listening">();
     let releaseSources = () => {};
     const sourceGate = new Promise<void>((resolve) => {
       releaseSources = resolve;
     });
+
+    function waitForBothSources(kind: "building" | "listening") {
+      arrivals.add(kind);
+
+      if (arrivals.size === 2) {
+        releaseSources();
+      }
+
+      return sourceGate;
+    }
+
     const buildingSource: PresenceSource<BuildingPresenceCard> = {
       kind: "building",
       source: "test",
       async getCard() {
-        await sourceGate;
+        await waitForBothSources("building");
 
         return freshBuildingCard;
       }
@@ -688,7 +705,7 @@ describe("definePresence", () => {
       kind: "listening",
       source: "test",
       async getCard() {
-        await sourceGate;
+        await waitForBothSources("listening");
 
         return listeningCard("Second Track");
       }
@@ -717,7 +734,6 @@ describe("definePresence", () => {
     const buildingRefresh = buildingPresence.getSnapshot({ bypassCache: true });
     const listeningRefresh = listeningPresence.getSnapshot({ bypassCache: true });
 
-    releaseSources();
     await Promise.all([buildingRefresh, listeningRefresh]);
 
     const failingPresence = definePresence({
@@ -1172,9 +1188,7 @@ describe("definePresence", () => {
         ttlSeconds: 60
       },
       sources: {
-        building: scriptedSource<BuildingPresenceCard>("building", "test", [
-          new Error("Provider down")
-        ])
+        building: scriptedSource<BuildingPresenceCard>("building", "test", [])
       }
     });
 
@@ -1488,11 +1502,25 @@ describe("githubSource", () => {
   });
 
   it("chooses the latest public allowlisted repo and avoids private repo names by default", async () => {
+    const requests: string[] = [];
     const fetchMock: FetchLike = async (input) => {
       const url = String(input);
+      requests.push(url);
+
+      if (url.endsWith("/repos/devesh/older-app")) {
+        return Response.json({
+          full_name: "devesh/older-app",
+          name: "older-app",
+          private: false,
+          pushed_at: "2026-06-13T09:00:00.000Z"
+        });
+      }
 
       if (url.endsWith("/repos/devesh/private-work")) {
         return Response.json({
+          description: "Confidential client",
+          full_name: "devesh/private-work",
+          html_url: "https://github.com/devesh/private-work",
           name: "private-work",
           private: true,
           pushed_at: "2026-06-13T12:00:00.000Z"
@@ -1511,20 +1539,27 @@ describe("githubSource", () => {
 
     const source = githubSource({
       fetch: fetchMock,
-      repos: ["investment-sync", "private-work"],
+      repos: ["older-app", "investment-sync", "private-work"],
       username: "devesh"
     });
 
-    const card = await source.getCard({
-      fetch: fetchMock,
+    const presence = definePresence({ sources: { building: source } });
+    const snapshot = await presence.getSnapshot({
       now: new Date("2026-06-13T12:30:00.000Z")
     });
 
-    expect(card).toMatchObject({
+    expect(requests.sort()).toEqual([
+      "https://api.github.com/repos/devesh/investment-sync",
+      "https://api.github.com/repos/devesh/older-app",
+      "https://api.github.com/repos/devesh/private-work"
+    ]);
+    expect(snapshot.cards).toHaveLength(1);
+    expect(snapshot.cards[0]).toMatchObject({
       href: "https://github.com/devesh/investment-sync",
       repo: "devesh/investment-sync",
       title: "Investment Sync"
     });
+    expect(JSON.stringify(snapshot)).not.toMatch(/private-work|Confidential client/);
   });
 
   it("chooses the latest public repo owned by the user in public mode", async () => {

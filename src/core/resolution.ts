@@ -98,7 +98,7 @@ async function resolveKind(
   if (outcome.type === "failed") {
     const lastGoodCard = lastGood[entry.kind];
 
-    if (lastGoodCard) {
+    if (lastGoodCard && (entry.source?.allowsCachedCard?.(lastGoodCard) ?? true)) {
       return cardResolution("stale", { ...lastGoodCard, stale: true });
     }
   }

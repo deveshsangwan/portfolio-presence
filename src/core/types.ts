@@ -79,6 +79,8 @@ export interface PresenceContext {
 export interface PresenceSource<TCard extends PresenceCard = PresenceCard> {
   kind: TCard["kind"];
   source: string;
+  /** Recheck a cached or recovered card against the current source policy. */
+  allowsCachedCard?: (card: PresenceCard) => boolean;
   getCard: (context: PresenceContext) => Promise<TCard | null>;
 }
 

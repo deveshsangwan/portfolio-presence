@@ -29,7 +29,9 @@ The package owns the cache policy and passes it to `PresenceStore.set`:
 - `playedEventSource({ ttlSeconds })` optionally expires the last recorded game.
 - `listeningEventSource({ ttlSeconds })` optionally expires the last recorded song.
 - A TTL of `0` means the corresponding key is not retained.
-- TTLs must be finite, non-negative numbers.
+- A zero snapshot TTL bypasses an existing snapshot and removes it on refresh.
+- TTLs must be finite, non-negative numbers. The snapshot expiry must fit in a
+  JavaScript Date.
 
 The store adapter owns the backend-specific operation. For example, a Redis
 adapter should translate a positive `ttlSeconds` into its client's expiry option
@@ -46,3 +48,18 @@ take precedence. Only newly fresh source cards write per-kind recovery entries.
 
 The snapshot also contains an application-level `expiresAt` value, which prevents
 stale reads from stores that cannot enforce physical TTLs.
+
+## Recording and shared keys
+
+Clients reading and recording the same events must share a store, snapshot key
+and recovery base. Reserve `<snapshotKey>:revision:playing` and
+`<snapshotKey>:revision:listening` for the library. Keep event keys separate.
+Each recording replaces one persistent revision marker and invalidates the
+snapshot. A refresh already in progress can finish with its original data, but
+a later read ignores that snapshot if the revision has changed.
+
+After an event is recorded, its recovery key includes the revision after the
+kind. A new recording retires that kind's previous recovery entry. Other kinds
+keep their own expiry. Stores must provide read-after-write consistency.
+When changing accounts, providers or visibility settings, rotate both cache
+keys together or clear the old namespace, including any separate CDN cache.

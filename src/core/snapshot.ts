@@ -20,7 +20,7 @@ export function isPresenceSnapshot(value: unknown): value is PresenceSnapshot {
   );
 }
 
-function isPresenceCard(value: unknown): value is PresenceCard {
+export function isPresenceCard(value: unknown): value is PresenceCard {
   if (!isRecord(value)) {
     return false;
   }
