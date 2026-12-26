@@ -5,7 +5,7 @@ import type {
   FetchLike,
   PresenceSource
 } from "../core/types";
-import { isHttpUrl, titleFromSlug, withoutUndefined } from "../core/utils";
+import { isHttpUrl, isRecord, titleFromSlug, withoutUndefined } from "../core/utils";
 
 export type WakaTimeProjectConfig =
   | string
@@ -42,8 +42,7 @@ export function wakatimeSource(
 ): PresenceSource<BuildingPresenceCard> {
   const apiBaseUrl = normalizeApiBaseUrl(options.apiBaseUrl);
   const apiKey = normalizeApiKey(options.apiKey);
-  const projects = normalizeProjects(options.projects);
-  const projectsByName = new Map(projects.map((project) => [project.name, project]));
+  const projectsByName = normalizeProjects(options.projects);
 
   return {
     kind: "building",
@@ -211,32 +210,17 @@ function normalizeProjects(projects: unknown) {
   }
 
   const normalizedProjects = projects.map(normalizeProject);
-  const projectNames = new Set<string>();
+  const projectsByName = new Map(normalizedProjects.map((project) => [project.name, project]));
 
-  for (const project of normalizedProjects) {
-    if (projectNames.has(project.name)) {
-      throw createDuplicateWakaTimeProjectError();
-    }
-
-    projectNames.add(project.name);
+  if (projectsByName.size !== normalizedProjects.length) {
+    throw createDuplicateWakaTimeProjectError();
   }
 
-  return normalizedProjects;
+  return projectsByName;
 }
 
-function normalizeProject(project: unknown): NormalizedWakaTimeProject {
-  if (typeof project === "string") {
-    const name = project.trim();
-
-    if (!name) {
-      throw createInvalidWakaTimeProjectError();
-    }
-
-    return {
-      name,
-      title: titleFromSlug(name)
-    };
-  }
+function normalizeProject(input: unknown): NormalizedWakaTimeProject {
+  const project = typeof input === "string" ? { name: input } : input;
 
   if (!isRecord(project) || typeof project.name !== "string") {
     throw createInvalidWakaTimeProjectError();
@@ -328,8 +312,4 @@ function createInvalidWakaTimeResponseError() {
     code: "wakatime_invalid_response",
     status: 502
   });
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }

@@ -74,7 +74,7 @@ export async function resolvePresenceSnapshot(
   const resolutions = [building, playing, listening] as const;
 
   return {
-    cards: compactCards(resolutions.map(({ card }) => card)),
+    cards: resolutions.map(({ card }) => card).filter((card) => card !== null),
     generatedAt: context.now.toISOString(),
     sources: {
       building: building.state,
@@ -157,16 +157,12 @@ function unrecoveredResolution(outcome: UnrecoveredSourceOutcome): KindResolutio
     };
   }
 
-  if (outcome.type === "empty") {
-    return {
-      card: null,
-      state: { source: outcome.source, status: "empty" }
-    };
-  }
-
   return {
     card: null,
-    state: { source: outcome.source, status: "error" }
+    state: {
+      source: outcome.source,
+      status: outcome.type === "empty" ? "empty" : "error"
+    }
   };
 }
 
@@ -176,12 +172,12 @@ function cardResolution(
 ): KindResolution {
   return {
     card,
-    state: state(status, card)
+    state: withoutUndefined({
+      source: card.source,
+      status,
+      updatedAt: card.updatedAt
+    })
   };
-}
-
-function compactCards(cards: readonly (PresenceCard | null)[]): PresenceCard[] {
-  return cards.filter((card): card is PresenceCard => card !== null);
 }
 
 function normalizeSource(
@@ -267,16 +263,5 @@ function normalizeListeningFallback(
     source: fallback.source ?? "manual",
     title: fallback.title,
     updatedAt: dateToIso(fallback.updatedAt)
-  });
-}
-
-function state(
-  status: PresenceSourceState["status"],
-  card: PresenceCard
-): PresenceSourceState {
-  return withoutUndefined({
-    source: card.source,
-    status,
-    updatedAt: card.updatedAt
   });
 }
