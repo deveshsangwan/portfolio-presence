@@ -15,7 +15,8 @@ The package defaults to public-display safety.
 - WakaTime API keys belong in server-only environment variables, never browser
   bundles.
 - Last.fm supports blocked artists and blocked tracks.
-- Played-event ingestion should always use a secret.
+- Protect game and listening events with secrets. A listening Shortcut publishes
+  the title, artist and any supplied album. Last.fm filters only apply to Last.fm.
 - Public snapshots do not expose raw provider responses.
 
 Treat the snapshot as a public API. Anything returned by `getSnapshot()` should

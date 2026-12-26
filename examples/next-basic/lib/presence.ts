@@ -1,11 +1,19 @@
 import {
   definePresence,
+  listeningEventSource,
   memoryStore,
   playedEventSource,
-  wakatimeSource
+  wakatimeSource,
+  type PresenceStore
 } from "portfolio-presence";
 
-const store = memoryStore();
+// Next can load separate copies of this module for each route. This demo
+// shares one store per process. Use persistent storage across instances.
+declare global {
+  var portfolioPresenceStore: PresenceStore | undefined;
+}
+
+const store = globalThis.portfolioPresenceStore ??= memoryStore();
 const wakatimeApiKey = process.env.WAKATIME_API_KEY;
 
 export const presence = definePresence({
@@ -17,10 +25,6 @@ export const presence = definePresence({
     building: {
       href: "https://github.com/deveshsangwan/portfolio-presence",
       title: "portfolio-presence"
-    },
-    listening: {
-      artist: "Sidhu Moose Wala",
-      title: "PBX 1"
     },
     playing: {
       platform: "ios",
@@ -39,6 +43,7 @@ export const presence = definePresence({
           ]
         })
       : false,
+    listening: listeningEventSource({ store, sourceName: "apple-music" }),
     playing: playedEventSource({ store })
   }
 });

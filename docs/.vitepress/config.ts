@@ -46,7 +46,8 @@ export default defineConfig({
           { link: "/privacy", text: "Privacy" },
           { link: "/api", text: "API Reference" },
           { link: "/recipes/portfolio-pills", text: "Portfolio Pills" },
-          { link: "/recipes/ios-shortcut", text: "iOS Shortcut" }
+          { link: "/recipes/apple-music", text: "Apple Music Shortcut" },
+          { link: "/recipes/ios-shortcut", text: "Game Shortcut" }
         ],
         text: "Guides"
       }

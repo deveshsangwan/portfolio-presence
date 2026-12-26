@@ -82,6 +82,21 @@ export interface PresenceSource<TCard extends PresenceCard = PresenceCard> {
   getCard: (context: PresenceContext) => Promise<TCard | null>;
 }
 
+export interface ListeningInput {
+  album?: string;
+  artist: string;
+  occurredAt?: Date | string;
+  title: string;
+}
+
+export interface RecordableListeningSource
+  extends PresenceSource<ListeningPresenceCard> {
+  record: (
+    input: ListeningInput,
+    context: PresenceContext
+  ) => Promise<ListeningPresenceCard>;
+}
+
 export interface PlayedInput {
   device?: string;
   href?: string;
@@ -192,5 +207,10 @@ export interface GetPresenceSnapshotOptions {
 
 export interface PresenceClient {
   getSnapshot: (options?: GetPresenceSnapshotOptions) => Promise<PresenceSnapshot>;
+  /** Always available on definePresence clients. Older custom clients may omit it. */
+  recordListening?: (
+    input: ListeningInput,
+    options?: { now?: Date }
+  ) => Promise<ListeningPresenceCard>;
   recordPlayed: (input: PlayedInput, options?: { now?: Date }) => Promise<PlayingPresenceCard>;
 }

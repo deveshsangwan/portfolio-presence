@@ -9,6 +9,7 @@ import { assertValidTtlSeconds, memoryStore, setStoreValue } from "./store";
 import type {
   FetchLike,
   GetPresenceSnapshotOptions,
+  ListeningInput,
   PlayedInput,
   PresenceCacheOptions,
   PresenceCard,
@@ -20,6 +21,7 @@ import type {
   PresenceSnapshot,
   PresenceSource,
   PresenceStore,
+  RecordableListeningSource,
   RecordablePlayingSource
 } from "./types";
 import { assertFetch, withoutUndefined } from "./utils";
@@ -49,7 +51,7 @@ interface NormalizedPresenceConfig {
   resolutionPlan: ResolutionPlan;
 }
 
-export function definePresence(config: PresenceConfig): PresenceClient {
+export function definePresence(config: PresenceConfig): Required<PresenceClient> {
   return new Presence(normalizePresenceConfig(config));
 }
 
@@ -57,14 +59,12 @@ class Presence implements PresenceClient {
   private readonly cache: NormalizedCache | undefined;
   private readonly fetch: FetchLike | undefined;
   private readonly logger: PresenceLogger | undefined;
-  private readonly playingSource: PresenceSource | null;
   private readonly resolutionPlan: ResolutionPlan;
 
   constructor(config: NormalizedPresenceConfig) {
     this.cache = config.cache;
     this.fetch = config.fetch;
     this.logger = config.logger;
-    this.playingSource = config.resolutionPlan[1].source;
     this.resolutionPlan = config.resolutionPlan;
   }
 
@@ -95,23 +95,49 @@ class Presence implements PresenceClient {
   }
 
   async recordPlayed(input: PlayedInput, options: { now?: Date } = {}) {
-    if (!isRecordablePlayingSource(this.playingSource)) {
+    const source = this.resolutionPlan[1].source;
+
+    if (!isRecordableSource(source) || source.kind !== "playing") {
       throw new PresenceError("The playing source does not support recording.", {
         code: "recording_not_supported",
         status: 400
       });
     }
 
-    const card = await this.playingSource.record(
+    const card = await source.record(
       input,
       this.createContext(options.now ?? new Date())
     );
 
+    await this.invalidateSnapshot();
+
+    return card;
+  }
+
+  async recordListening(input: ListeningInput, options: { now?: Date } = {}) {
+    const source = this.resolutionPlan[2].source;
+
+    if (!isRecordableSource(source) || source.kind !== "listening") {
+      throw new PresenceError("The listening source does not support recording.", {
+        code: "recording_not_supported",
+        status: 400
+      });
+    }
+
+    const card = await source.record(
+      input,
+      this.createContext(options.now ?? new Date())
+    );
+
+    await this.invalidateSnapshot();
+
+    return card;
+  }
+
+  private async invalidateSnapshot() {
     if (this.cache) {
       await this.cache.store.delete(this.cache.key);
     }
-
-    return card;
   }
 
   private createContext(now: Date): PresenceContext {
@@ -258,9 +284,9 @@ function findFreshCard(snapshot: PresenceSnapshot, kind: PresenceKind) {
   return snapshot.cards.find((card) => card.kind === kind) ?? null;
 }
 
-function isRecordablePlayingSource(
+function isRecordableSource(
   source: PresenceSource | null
-): source is RecordablePlayingSource {
+): source is RecordablePlayingSource | RecordableListeningSource {
   if (!source || !("record" in source)) {
     return false;
   }

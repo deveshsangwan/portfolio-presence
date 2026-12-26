@@ -11,6 +11,7 @@ export type {
   JsonRecord,
   JsonValue,
   ListeningFallback,
+  ListeningInput,
   ListeningPresenceCard,
   PlayedInput,
   PlayingFallback,
@@ -29,6 +30,7 @@ export type {
   PresenceSourceState,
   PresenceSourceStatus,
   PresenceStore,
+  RecordableListeningSource,
   RecordablePlayingSource
 } from "./core/types";
 export {
@@ -39,6 +41,10 @@ export {
   type GitHubSourceOptions
 } from "./sources/github";
 export { lastFmSource, type LastFmSourceOptions } from "./sources/lastfm";
+export {
+  listeningEventSource,
+  type ListeningEventSourceOptions
+} from "./sources/listening";
 export { playedEventSource, type PlayedEventSourceOptions } from "./sources/played";
 export {
   wakatimeSource,

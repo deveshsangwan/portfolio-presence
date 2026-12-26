@@ -7,7 +7,7 @@ It is designed for cards like:
 
 - **Building** from selected GitHub repositories or WakaTime projects
 - **Playing** from an iOS Shortcut that records game launches
-- **Listening to** from Last.fm recent tracks
+- **Listening to** from Last.fm or an [Apple Music Shortcut](/recipes/apple-music)
 
 The package is intentionally not realtime. It is a cached "last known public
 activity" layer that is safe to render on a personal website.
