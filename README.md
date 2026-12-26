@@ -10,7 +10,7 @@ portfolio cards like:
 
 - Building: latest selected GitHub or WakaTime project
 - Playing: latest game recorded by an iOS Shortcut
-- Listening to: Last.fm recent track
+- Listening to: Last.fm recent track or the last song sent by an iPhone Shortcut
 
 It is not a realtime presence system. The intended shape is "last known public
 activity, cached and safe to display."
@@ -154,7 +154,16 @@ export const POST = createPlayedIngestHandler(presence, {
 });
 ```
 
-## iOS Shortcut Payload
+## Apple Music Shortcut
+
+Use `listening: listeningEventSource({ store, sourceName: "apple-music" })` in
+your existing sources. The [iPhone and Next.js setup guide](https://deveshsangwan.github.io/portfolio-presence/recipes/apple-music.html)
+shows how to send `title` and `artist` to `/api/presence/listening` with a
+bearer token and refresh a cached badge. No Last.fm or Apple developer keys
+are needed. The badge shows **Listened to** because each run captures one
+track and iOS may skip song changes.
+
+## Game Shortcut Payload
 
 Send a POST request when you open a game:
 
@@ -231,7 +240,7 @@ export function PresencePills() {
 - Last.fm supports blocked artists and blocked tracks.
 - WakaTime requires an explicit project allowlist and supports public aliases.
 - WakaTime API keys must stay in server-only environment variables.
-- Played ingestion requires a secret in the Next.js helper.
+- Game and listening POSTs require a secret in the Next.js helpers.
 - Public snapshots never include raw provider payloads.
 - Provider failures use stale last-good data or fallbacks instead of breaking the page.
 
@@ -242,14 +251,14 @@ Included:
 - GitHub source for recently building
 - WakaTime source for allowlisted project activity
 - Last.fm source for recently listening
-- Recordable played-event source for iOS Shortcuts
+- Recordable game and listening events for iOS Shortcuts
 - Framework-neutral cache/store model
 - Next.js App Router route helpers
 - Optional React hook
 
 Skipped for v1:
 
-- Steam, Xbox, PlayStation, Discord, Spotify, Apple Music
+- Direct API integrations with Steam, Xbox, PlayStation, Discord, Spotify or Apple Music
 - OAuth flows
 - Realtime updates
 - Dashboard/admin UI

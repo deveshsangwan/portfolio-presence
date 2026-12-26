@@ -1391,6 +1391,48 @@ describe("played event ingestion", () => {
     });
   });
 
+  it.each([
+    { occurredAt: Date.parse("2026-06-13T10:00:00Z"), expected: "2026-06-13T10:00:00.000Z" },
+    { occurredAt: null, expected: "1970-01-01T00:00:00.000Z" }
+  ])("accepts legacy game events with occurredAt=$occurredAt", async ({ occurredAt, expected }) => {
+    const presence = definePresence({
+      sources: { playing: playedEventSource({ store: memoryStore() }) }
+    });
+    const post = createPlayedIngestHandler(presence, { secret: "test" });
+
+    const response = await post(new Request("https://example.test/api/presence/played", {
+      body: JSON.stringify({ title: "MCOC", occurredAt, platform: null, url: null }),
+      headers: { authorization: "Bearer test" },
+      method: "POST"
+    }));
+
+    expect(response.status).toBe(201);
+    expect((await presence.getSnapshot()).cards).toEqual([{
+      kind: "playing",
+      label: "Playing",
+      source: "shortcut",
+      stale: false,
+      title: "MCOC",
+      updatedAt: expected
+    }]);
+  });
+
+  it.each([{}, { title: 42 }])("preserves the game title error for %j", async (input) => {
+    const presence = definePresence({
+      sources: { playing: playedEventSource({ store: memoryStore() }) }
+    });
+    const post = createPlayedIngestHandler(presence, { secret: "test" });
+
+    const response = await post(new Request("https://example.test/api/presence/played", {
+      body: JSON.stringify(input),
+      headers: { authorization: "Bearer test" },
+      method: "POST"
+    }));
+
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({ error: { code: "played_title_required" } });
+  });
+
   it("forwards a played-event TTL to the store", async () => {
     const store = recordingStore();
     const source = playedEventSource({ store, ttlSeconds: 300 });

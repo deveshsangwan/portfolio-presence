@@ -1,6 +1,5 @@
+import { hasOptionalStrings, isJsonRecord, isRecord } from "./utils";
 import type {
-  JsonRecord,
-  JsonValue,
   PresenceCard,
   PresenceSnapshot,
   PresenceSourceState
@@ -70,32 +69,4 @@ function isPresenceSourceState(value: unknown): value is PresenceSourceState {
     value.status === "disabled" ||
     value.status === "error"
   );
-}
-
-function hasOptionalStrings(value: Record<string, unknown>, keys: readonly string[]) {
-  return keys.every((key) => !(key in value) || typeof value[key] === "string");
-}
-
-function isJsonRecord(value: unknown): value is JsonRecord {
-  return isRecord(value) && Object.values(value).every(isJsonValue);
-}
-
-function isJsonValue(value: unknown): value is JsonValue {
-  if (value === null || typeof value === "string" || typeof value === "boolean") {
-    return true;
-  }
-
-  if (typeof value === "number") {
-    return Number.isFinite(value);
-  }
-
-  if (Array.isArray(value)) {
-    return value.every(isJsonValue);
-  }
-
-  return isJsonRecord(value);
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }

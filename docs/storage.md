@@ -3,7 +3,7 @@
 `memoryStore()` is included for local development and simple demos.
 
 It is not production-safe for serverless deployments because data can disappear
-on cold starts. Use persistent storage for the played-event source and for
+on cold starts. Use persistent storage for game and listening events and for
 last-good snapshot recovery.
 
 The store contract is intentionally small:
@@ -27,6 +27,7 @@ The package owns the cache policy and passes it to `PresenceStore.set`:
 - `cache.lastGoodTtlSeconds` optionally expires last-good recovery data. Omit it
   to keep recovery data indefinitely.
 - `playedEventSource({ ttlSeconds })` optionally expires the last recorded game.
+- `listeningEventSource({ ttlSeconds })` optionally expires the last recorded song.
 - A TTL of `0` means the corresponding key is not retained.
 - TTLs must be finite, non-negative numbers.
 

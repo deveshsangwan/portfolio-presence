@@ -211,14 +211,17 @@ async function writeConsumerFiles(dir: string) {
         definePresence,
         githubSource,
         lastFmSource,
+        listeningEventSource,
         memoryStore,
         playedEventSource,
         wakatimeSource,
         type GitHubSourceOptions,
+        type PresenceClient,
         type PresenceSnapshot,
         type WakaTimeSourceOptions
       } from "portfolio-presence";
       import {
+        createListeningIngestHandler,
         createPlayedIngestHandler,
         createPresenceGetHandler
       } from "portfolio-presence/next";
@@ -239,6 +242,7 @@ async function writeConsumerFiles(dir: string) {
           }
         },
         sources: {
+          listening: listeningEventSource({ store }),
           playing: playedEventSource({ store })
         }
       });
@@ -270,10 +274,18 @@ async function writeConsumerFiles(dir: string) {
       };
       const _wakatime = wakatimeSource(wakatimeOptions);
 
-      const getHandler = createPresenceGetHandler(presence);
-      const postHandler = createPlayedIngestHandler(presence, {
+      const existingClient: PresenceClient = {
+        getSnapshot: (options) => presence.getSnapshot(options),
+        recordPlayed: (input, options) => presence.recordPlayed(input, options)
+      };
+      const getHandler = createPresenceGetHandler(existingClient);
+      const postHandler = createPlayedIngestHandler(existingClient, {
         secret: "secret"
       });
+
+      const postListening = createListeningIngestHandler(presence, { secret: "secret" });
+      postListening satisfies (request: Request) => Promise<Response>;
+      await presence.recordListening({ title: "Track", artist: "Artist" });
 
       const snapshot: PresenceSnapshot = await presence.getSnapshot();
       snapshot.cards.map((card) => card.title);
@@ -330,11 +342,13 @@ async function writeConsumerFiles(dir: string) {
       import "./consumer.mjs";
       import {
         definePresence,
+        listeningEventSource,
         memoryStore,
         playedEventSource,
         wakatimeSource
       } from "portfolio-presence";
       import {
+        createListeningIngestHandler,
         createPlayedIngestHandler,
         createPresenceGetHandler
       } from "portfolio-presence/next";
@@ -344,6 +358,7 @@ async function writeConsumerFiles(dir: string) {
       const presence = definePresence({
         cache: { store, ttlSeconds: 1 },
         sources: {
+          listening: listeningEventSource({ store }),
           playing: playedEventSource({ store })
         }
       });
@@ -355,6 +370,14 @@ async function writeConsumerFiles(dir: string) {
         headers: { authorization: "Bearer secret" },
         method: "POST"
       }));
+      await GET();
+      const listen = createListeningIngestHandler(presence, { secret: "secret" });
+      const listeningRequest = new Request("https://example.test/api/presence/listening", {
+        body: JSON.stringify({ title: "Track", artist: "Artist" }),
+        headers: { authorization: "Bearer secret" },
+        method: "POST"
+      });
+      const listeningResponse = await listen(listeningRequest.clone());
       const readResponse = await GET();
       const snapshot = await readResponse.json();
 
@@ -364,6 +387,17 @@ async function writeConsumerFiles(dir: string) {
 
       if (writeResponse.status !== 201 || snapshot.cards[0]?.title !== "MCOC") {
         throw new Error("Packed runtime behavior failed.");
+      }
+
+      if (listeningResponse.status !== 201 || snapshot.cards[1]?.artist !== "Artist") {
+        throw new Error("Packed listening update failed.");
+      }
+
+      const unsupported = createListeningIngestHandler(definePresence({}), { secret: "secret" });
+      const rejected = await unsupported(listeningRequest);
+
+      if (rejected.status !== 400 || (await rejected.json()).error.code !== "recording_not_supported") {
+        throw new Error("Packed recording error was lost.");
       }
 
       console.log("ok");

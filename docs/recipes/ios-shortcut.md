@@ -1,5 +1,9 @@
 # iOS Shortcut
 
+For a **Listened to** badge, follow the [Apple Music Shortcut guide](/recipes/apple-music).
+
+## Games
+
 Create a Shortcut for each game:
 
 1. Add a web request action.

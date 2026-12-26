@@ -1,5 +1,11 @@
 import { getErrorMessage, PresenceError } from "./core/errors";
-import type { PlayedInput, PresenceClient } from "./core/types";
+import type {
+  ListeningInput,
+  PlayedInput,
+  PresenceCard,
+  PresenceClient
+} from "./core/types";
+import { hasOptionalStrings, isJsonRecord, isRecord, withoutUndefined } from "./core/utils";
 
 export interface PresenceGetHandlerOptions {
   cacheControl?: string;
@@ -10,6 +16,8 @@ export interface PlayedIngestHandlerOptions {
   headerName?: string;
   secret: string | string[];
 }
+
+export type ListeningIngestHandlerOptions = PlayedIngestHandlerOptions;
 
 export function createPresenceGetHandler(
   presence: PresenceClient,
@@ -31,6 +39,79 @@ export function createPlayedIngestHandler(
   presence: PresenceClient,
   options: PlayedIngestHandlerOptions
 ) {
+  return createIngestHandler(options, (input) => presence.recordPlayed(parsePlayedInput(input)));
+}
+
+export function createListeningIngestHandler(
+  presence: PresenceClient,
+  options: ListeningIngestHandlerOptions
+) {
+  return createIngestHandler(options, (input) => {
+    if (!isListeningInput(input)) {
+      throw new PresenceError("Invalid listening event.", {
+        code: "invalid_request",
+        status: 400
+      });
+    }
+
+    if (!presence.recordListening) {
+      throw new PresenceError("The client does not support listening events.", {
+        code: "recording_not_supported",
+        status: 400
+      });
+    }
+
+    return presence.recordListening(input);
+  });
+}
+
+function isListeningInput(input: unknown): input is ListeningInput {
+  return (
+    isRecord(input) &&
+    typeof input.title === "string" &&
+    typeof input.artist === "string" &&
+    hasOptionalStrings(input, ["album", "occurredAt"])
+  );
+}
+
+function parsePlayedInput(input: unknown): PlayedInput {
+  if (!isRecord(input) || typeof input.title !== "string") {
+    throw new PresenceError("Game title is required.", {
+      code: "played_title_required",
+      status: 400
+    });
+  }
+
+  const { metadata, occurredAt, ...fields } = input;
+
+  // Existing game Shortcuts can send null for unfilled text fields.
+  for (const key of ["device", "href", "platform", "source", "url"]) {
+    if (typeof fields[key] !== "string") {
+      delete fields[key];
+    }
+  }
+
+  // The played source historically passed these values to the Date constructor.
+  const timestamp = typeof occurredAt === "number" || occurredAt === null
+    ? new Date(occurredAt ?? 0)
+    : occurredAt;
+
+  if (timestamp !== undefined && typeof timestamp !== "string" && !(timestamp instanceof Date)) {
+    throw new PresenceError("Invalid timestamp.", { code: "invalid_timestamp", status: 400 });
+  }
+
+  return withoutUndefined({
+    ...fields,
+    metadata: isJsonRecord(metadata) ? metadata : undefined,
+    occurredAt: timestamp,
+    title: input.title
+  });
+}
+
+function createIngestHandler(
+  options: PlayedIngestHandlerOptions,
+  record: (input: unknown) => Promise<PresenceCard>
+) {
   return async function POST(request: Request) {
     const token = tokenFromRequest(request, options.headerName);
 
@@ -47,8 +128,8 @@ export function createPlayedIngestHandler(
     }
 
     try {
-      const input = (await request.json()) as PlayedInput;
-      const card = await presence.recordPlayed(input);
+      const input: unknown = await request.json();
+      const card = await record(input);
 
       return json(
         {
@@ -58,8 +139,9 @@ export function createPlayedIngestHandler(
         { status: 201 }
       );
     } catch (error) {
-      const status = error instanceof PresenceError ? error.status ?? 400 : 400;
-      const code = error instanceof PresenceError ? error.code : "invalid_request";
+      const presenceError = isPresenceError(error) ? error : undefined;
+      const status = presenceError?.status ?? 400;
+      const code = presenceError?.code ?? "invalid_request";
 
       return json(
         {
@@ -73,6 +155,17 @@ export function createPlayedIngestHandler(
       );
     }
   };
+}
+
+// The root and /next entry points bundle separate copies of PresenceError.
+function isPresenceError(error: unknown): error is PresenceError {
+  return (
+    error instanceof Error &&
+    error.name === "PresenceError" &&
+    "code" in error &&
+    typeof error.code === "string" &&
+    (!("status" in error) || error.status === undefined || typeof error.status === "number")
+  );
 }
 
 function json(body: unknown, init: ResponseInit = {}) {

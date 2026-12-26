@@ -18,11 +18,11 @@ The v1 card kinds are:
 ## Sources
 
 Sources know how to fetch or record activity and return one normalized card.
-The built-in sources are GitHub, WakaTime, Last.fm, and played events.
+The built-in sources are GitHub, WakaTime, Last.fm, played events and listening events.
 
 ## Store
 
-The store is a tiny async key-value interface used for snapshot cache and played
+The store is a tiny async key-value interface used for snapshot cache and recorded
 event persistence. The package passes configured TTLs through this interface;
 the application's store adapter applies the equivalent expiry in its backend.
 Snapshot cache entries also carry an `expiresAt` timestamp so they stay fresh
