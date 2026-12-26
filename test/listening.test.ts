@@ -64,6 +64,19 @@ describe("listening events", () => {
     ).rejects.toThrow(RangeError);
   });
 
+  it("accepts Date objects and checks the calendar for direct writes", async () => {
+    const source = listeningEventSource({ store: memoryStore() });
+    const context = { fetch, now };
+    const occurredAt = new Date("2024-02-29T10:00:00Z");
+
+    await expect(source.record({ ...track, occurredAt }, context)).resolves.toMatchObject({
+      updatedAt: occurredAt.toISOString()
+    });
+    await expect(
+      source.record({ ...track, occurredAt: "2025-02-29T10:00:00Z" }, context)
+    ).rejects.toMatchObject({ code: "invalid_timestamp", status: 400 });
+  });
+
   it("leaves Last.fm read-only", async () => {
     const presence = definePresence({
       sources: { listening: lastFmSource({ apiKey: "test", username: "example" }) }
@@ -77,6 +90,21 @@ describe("listening events", () => {
 });
 
 describe("listening POST", () => {
+  it("rejects impossible dates before calling a custom client", async () => {
+    const client = definePresence({});
+    const record = vi.spyOn(client, "recordListening");
+    const post = createListeningIngestHandler(client, { secret: "test-secret" });
+
+    const response = await post(request(JSON.stringify({
+      ...track,
+      occurredAt: "2026-02-30T12:00:00Z"
+    })));
+
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({ error: { code: "invalid_timestamp" } });
+    expect(record).not.toHaveBeenCalled();
+  });
+
   it("replaces a cached track across clients and keeps the recorded game", async () => {
     const store = memoryStore();
     const config = {
@@ -167,7 +195,10 @@ describe("listening POST", () => {
     JSON.stringify({ ...track, artist: 42 }),
     JSON.stringify({ ...track, album: ["album"] }),
     JSON.stringify({ ...track, occurredAt: null }),
-    JSON.stringify({ ...track, occurredAt: "invalid" })
+    JSON.stringify({ ...track, occurredAt: "invalid" }),
+    JSON.stringify({ ...track, occurredAt: "0" }),
+    JSON.stringify({ ...track, occurredAt: "2026-02-30T12:00:00Z" }),
+    JSON.stringify({ ...track, occurredAt: "2026-06-13T12:00:00" })
   ])("rejects invalid JSON or song fields without losing the last track (%s)", async (body) => {
     const store = memoryStore();
     const presence = definePresence({ sources: { listening: listeningEventSource({ store }) } });

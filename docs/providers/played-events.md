@@ -9,11 +9,13 @@ playedEventSource({
 });
 ```
 
-The Next.js helper protects the route with a bearer token:
+The Next.js helper protects the route with a bearer token. Set a long random
+value in `PRESENCE_INGEST_SECRET` on the server. A missing or empty value
+disables writes.
 
 ```ts
 export const POST = createPlayedIngestHandler(presence, {
-  secret: process.env.PRESENCE_INGEST_SECRET!
+  secret: process.env.PRESENCE_INGEST_SECRET ?? ""
 });
 ```
 

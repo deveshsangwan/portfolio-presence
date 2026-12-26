@@ -1,4 +1,4 @@
-import { getErrorMessage, PresenceError } from "./core/errors";
+import { PresenceError } from "./core/errors";
 import type {
   ListeningInput,
   PlayedInput,
@@ -6,6 +6,7 @@ import type {
   PresenceClient
 } from "./core/types";
 import { hasOptionalStrings, isJsonRecord, isRecord, withoutUndefined } from "./core/utils";
+import { parseListeningTimestamp } from "./sources/listening";
 
 export interface PresenceGetHandlerOptions {
   cacheControl?: string;
@@ -52,6 +53,10 @@ export function createListeningIngestHandler(
         code: "invalid_request",
         status: 400
       });
+    }
+
+    if (typeof input.occurredAt === "string") {
+      input.occurredAt = parseListeningTimestamp(input.occurredAt);
     }
 
     if (!presence.recordListening) {
@@ -127,8 +132,18 @@ function createIngestHandler(
       );
     }
 
+    let input: unknown;
+
     try {
-      const input: unknown = await request.json();
+      input = await request.json();
+    } catch {
+      return json(
+        { ok: false, error: { code: "invalid_request", message: "Invalid JSON." } },
+        { status: 400 }
+      );
+    }
+
+    try {
       const card = await record(input);
 
       return json(
@@ -139,32 +154,33 @@ function createIngestHandler(
         { status: 201 }
       );
     } catch (error) {
-      const presenceError = isPresenceError(error) ? error : undefined;
-      const status = presenceError?.status ?? 400;
-      const code = presenceError?.code ?? "invalid_request";
+      if (isClientError(error)) {
+        return json(
+          { ok: false, error: { code: error.code, message: error.message } },
+          { status: error.status }
+        );
+      }
 
       return json(
-        {
-          error: {
-            code,
-            message: getErrorMessage(error)
-          },
-          ok: false
-        },
-        { status }
+        { ok: false, error: { code: "internal_error", message: "Could not record event." } },
+        { status: 500 }
       );
     }
   };
 }
 
 // The root and /next entry points bundle separate copies of PresenceError.
-function isPresenceError(error: unknown): error is PresenceError {
+function isClientError(error: unknown): error is PresenceError & { status: number } {
   return (
     error instanceof Error &&
     error.name === "PresenceError" &&
     "code" in error &&
     typeof error.code === "string" &&
-    (!("status" in error) || error.status === undefined || typeof error.status === "number")
+    "status" in error &&
+    typeof error.status === "number" &&
+    Number.isInteger(error.status) &&
+    error.status >= 400 &&
+    error.status < 500
   );
 }
 
@@ -184,7 +200,9 @@ function matchesSecret(token: string | null, secret: string | string[]) {
   }
 
   const secrets = Array.isArray(secret) ? secret : [secret];
-  return secrets.some((candidate) => constantTimeEqual(token, candidate));
+  return secrets.some(
+    (candidate) => typeof candidate === "string" && constantTimeEqual(token, candidate)
+  );
 }
 
 function tokenFromRequest(request: Request, headerName = "authorization") {

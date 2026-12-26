@@ -1,11 +1,12 @@
 import { PresenceError } from "../core/errors";
+import { parseIsoDateTime } from "../core/iso-date-time";
 import { setStoreValue } from "../core/store";
 import type {
   ListeningPresenceCard,
   PresenceStore,
   RecordableListeningSource
 } from "../core/types";
-import { cleanString, parseTimestamp, withoutUndefined } from "../core/utils";
+import { cleanString, withoutUndefined } from "../core/utils";
 
 export interface ListeningEventSourceOptions {
   key?: string;
@@ -41,6 +42,7 @@ export function listeningEventSource(
         });
       }
 
+      const occurredAt = input.occurredAt === undefined ? context.now : input.occurredAt;
       const card = withoutUndefined({
         album: cleanString(input.album, 120),
         artist,
@@ -49,7 +51,7 @@ export function listeningEventSource(
         label: options.label ?? "Listened to",
         source,
         title,
-        updatedAt: parseTimestamp(input.occurredAt, context.now).toISOString()
+        updatedAt: parseListeningTimestamp(occurredAt).toISOString()
       });
 
       await setStoreValue(options.store, key, card, options.ttlSeconds);
@@ -57,4 +59,14 @@ export function listeningEventSource(
       return card;
     }
   };
+}
+
+export function parseListeningTimestamp(value: Date | string) {
+  const timestamp = value instanceof Date ? value.getTime() : parseIsoDateTime(value);
+
+  if (timestamp === null || Number.isNaN(timestamp)) {
+    throw new PresenceError("Invalid timestamp.", { code: "invalid_timestamp", status: 400 });
+  }
+
+  return new Date(timestamp);
 }

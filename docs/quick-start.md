@@ -27,7 +27,7 @@ export const presence = definePresence({
   sources: {
     building: githubSource({
       username: "deveshsangwan",
-      token: process.env.GITHUB_TOKEN,
+      ...(process.env.GITHUB_TOKEN && { token: process.env.GITHUB_TOKEN }),
       mode: "public",
       excludeRepos: ["old-demo", "test-repo"],
       includeForks: false,
@@ -51,14 +51,15 @@ import { presence } from "@/lib/presence";
 export const GET = createPresenceGetHandler(presence);
 ```
 
-Record played events with a private route:
+Set `PRESENCE_INGEST_SECRET` to a long random value on the server. The private
+game route rejects all writes while this value is missing or empty.
 
 ```ts
 import { createPlayedIngestHandler } from "portfolio-presence/next";
 import { presence } from "@/lib/presence";
 
 export const POST = createPlayedIngestHandler(presence, {
-  secret: process.env.PRESENCE_INGEST_SECRET!
+  secret: process.env.PRESENCE_INGEST_SECRET ?? ""
 });
 ```
 

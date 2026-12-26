@@ -175,7 +175,11 @@ visible. A paused song can still be returned and sent again. Use manual runs
 if you only want to share selected tracks. Before the first update the source
 is empty and any configured listening fallback applies.
 
-The server timestamps each update by default. Optional fields are `album`
-(text) and `occurredAt` (an ISO date string). Each successful POST replaces the
-last song. To expire it, configure `listeningEventSource({ store, ttlSeconds })`
-and account for the separate [snapshot and recovery TTLs](/storage).
+The server timestamps each update by default. You can include `album` as text
+and `occurredAt` as an ISO date and time with seconds and a time zone, such as
+`2026-06-13T10:00:00Z` or `2026-06-13T15:30:00+05:30`. Invalid calendar dates
+and timestamps without a time zone return `400` and leave the last song intact.
+
+Each successful POST replaces the last song. To expire it, configure
+`listeningEventSource({ store, ttlSeconds })` and account for the separate
+[snapshot and recovery TTLs](/storage).
