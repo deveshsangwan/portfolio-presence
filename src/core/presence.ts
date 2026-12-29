@@ -34,6 +34,9 @@ const PRESENCE_ORDER: PresenceKind[] = ["building", "playing", "listening"];
 
 type Revisions = Partial<Record<PresenceKind, string | null>>;
 
+// Keep storage identifiers off the cards we return to callers.
+const recoveryIds = new WeakMap<PresenceCard, string>();
+
 interface SnapshotCacheEntry {
   revisions?: Revisions;
   expiresAt: string;
@@ -94,7 +97,12 @@ class Presence implements PresenceClient {
       this.resolutionPlan,
       this.createContext(now),
       lastGood,
-      (kind) => this.invalidateSnapshot(kind, revisions)
+      (kind, retain) => {
+        const previous = lastGood[kind];
+        const retainedId = retain && previous ? recoveryIds.get(previous) : undefined;
+
+        return this.invalidateSnapshot(kind, revisions, retainedId);
+      }
     );
 
     await this.writeCache(snapshot, now, revisions);
@@ -136,7 +144,7 @@ class Presence implements PresenceClient {
     return structuredClone(card);
   }
 
-  private async invalidateSnapshot(kind: PresenceKind, revisions?: Revisions) {
+  private async invalidateSnapshot(kind: PresenceKind, revisions?: Revisions, retainId?: string) {
     if (!this.cache) {
       return;
     }
@@ -147,17 +155,22 @@ class Presence implements PresenceClient {
 
     // Alternate two bounded slots so a late write cannot replace the next
     // recording's recovery. The full revision guards against later slot reuse.
-    const slot = previous?.startsWith("0:") ? "1" : "0";
-    const revision = `${slot}:${crypto.randomUUID()}`;
+    const nextSlot = previous?.startsWith("0:") ? "1" : "0";
+    const canRetain = Boolean(retainId) && revisions?.[kind] === previous;
+    const slot = canRetain ? previous?.[0] ?? "u" : nextSlot;
+    const revision = `${slot}:${crypto.randomUUID()}:${canRetain ? retainId : ""}`;
+    const retainedKey = canRetain ? createLastGoodKey(lastGoodKey, kind, previous) : null;
 
     await store.set(revisionKeys[kind], revision);
 
     await Promise.all([
       store.delete(key),
-      ...recoveryKeysForKind(lastGoodKey, kind, true).map((recoveryKey) => store.delete(recoveryKey))
+      ...recoveryKeysForKind(lastGoodKey, kind, true)
+        .filter((candidate) => candidate !== retainedKey)
+        .map((recoveryKey) => store.delete(recoveryKey))
     ]);
 
-    if (revisions) {
+    if (revisions && revisions[kind] === previous) {
       revisions[kind] = revision;
     }
   }
@@ -227,6 +240,10 @@ class Presence implements PresenceClient {
       const card = readRecoveryCard(stored, revisions[kind]);
 
       if (isPresenceCard(card) && card.kind === kind) {
+        if (isRecord(stored) && typeof stored.recoveryId === "string") {
+          recoveryIds.set(card, stored.recoveryId);
+        }
+
         cards[kind] = card;
       }
     }
@@ -301,7 +318,7 @@ class Presence implements PresenceClient {
       freshCards.map(async (fresh) => {
         const kind = fresh.kind;
         const revision = revisions[kind];
-        const card = revision ? { revision, card: fresh } : fresh;
+        const card = recoveryEntry(fresh, revision);
         const recoveryKey = createLastGoodKey(lastGoodKey, kind, revision);
         await setStoreValue(store, recoveryKey, structuredClone(card), lastGoodTtlSeconds);
 
@@ -348,7 +365,7 @@ async function readRevisions({ revisionKeys, store }: NormalizedCache) {
 function createLastGoodKey(baseKey: string, kind: PresenceKind, revision?: string | null) {
   const key = `${baseKey}:${kind}`;
 
-  if (!revision) {
+  if (!revision || revision.startsWith("u:")) {
     return key;
   }
 
@@ -361,12 +378,25 @@ function recoveryKeysForKind(baseKey: string, kind: PresenceKind, includeSlots: 
   return includeSlots ? [key, `${key}:0`, `${key}:1`] : [key];
 }
 
-function readRecoveryCard(stored: unknown, revision?: string | null) {
-  if (!revision) {
-    return stored;
+function recoveryEntry(card: PresenceCard, revision?: string | null) {
+  if (card.kind === "building" && (card.repo || revision)) {
+    return { revision, card, recoveryId: crypto.randomUUID() };
   }
 
-  return isRecord(stored) && stored.revision === revision ? stored.card : null;
+  return revision ? { revision, card } : card;
+}
+
+function readRecoveryCard(stored: unknown, revision?: string | null) {
+  if (!isRecord(stored) || !("card" in stored)) {
+    return revision ? null : stored;
+  }
+
+  // A private repo can share an allowlist with an unrelated public card.
+  // Only retain that exact entry, without renewing its original store TTL.
+  const retainedId = revision?.split(":")[2];
+  const retained = retainedId && retainedId === stored.recoveryId;
+
+  return stored.revision === revision || retained ? stored.card : null;
 }
 
 function findFreshCard(snapshot: PresenceSnapshot, kind: PresenceKind) {

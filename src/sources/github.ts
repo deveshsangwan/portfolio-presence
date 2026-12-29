@@ -135,6 +135,10 @@ function createGitHubSource(
       const selected = await resolveRepo(fetchImpl, context);
 
       if (!selected) {
+        if (options.mode === "public") {
+          context.revokeRecovery?.(() => true);
+        }
+
         return null;
       }
 
@@ -150,24 +154,12 @@ async function fetchLatestAllowlistedRepo(
   context: PresenceContext
 ) {
   const repos = await Promise.allSettled(
-    normalizedRepos.map((repo) => fetchRepo(repo, options, fetchImpl))
+    normalizedRepos.map((repo) => fetchRepo(repo, options, fetchImpl, context))
   );
 
   const visibleRepos = repos
     .flatMap((result) => (result.status === "fulfilled" && result.value ? [result.value] : []))
-    .filter((repo) => {
-      if (!repo.response.private) {
-        return true;
-      }
-
-      const identity = normalizeRepoKey(`${repo.config.owner}/${repo.config.name}`);
-      context.revokeRecovery?.((card) =>
-        card.kind === "building" && card.source === (options.sourceName ?? "github") &&
-        normalizeRepoKey(card.repo ?? "") === identity
-      );
-
-      return Boolean(options.allowPrivate);
-    });
+    .filter((repo) => !repo.response.private || options.allowPrivate);
 
   if (visibleRepos.length === 0) {
     const firstError = repos.find((result) => result.status === "rejected");
@@ -213,7 +205,8 @@ async function fetchLatestPublicRepo(
 async function fetchRepo(
   config: NormalizedRepoConfig,
   options: GitHubCommonOptions,
-  fetchImpl: FetchLike
+  fetchImpl: FetchLike,
+  context: PresenceContext
 ) {
   const baseUrl = options.apiBaseUrl ?? "https://api.github.com";
   const response = await fetchImpl(`${baseUrl}/repos/${config.owner}/${config.name}`, {
@@ -221,6 +214,8 @@ async function fetchRepo(
   });
 
   if (response.status === 404) {
+    revokePublicRepo(context, options, config);
+
     return null;
   }
 
@@ -233,11 +228,29 @@ async function fetchRepo(
 
   const payload: unknown = await response.json();
 
+  // A broken optional field cannot undo GitHub's explicit visibility decision.
+  if (isRecord(payload) && payload.private === true) {
+    revokePublicRepo(context, options, config);
+  }
+
   if (!isGitHubRepo(payload)) {
     throw invalidGitHubResponse();
   }
 
   return { config, response: payload };
+}
+
+function revokePublicRepo(
+  context: PresenceContext,
+  options: GitHubCommonOptions,
+  config: NormalizedRepoConfig
+) {
+  const identity = normalizeRepoKey(`${config.owner}/${config.name}`);
+
+  context.revokeRecovery?.((card) =>
+    card.kind === "building" && card.source === (options.sourceName ?? "github") &&
+    normalizeRepoKey(card.repo ?? "") === identity
+  );
 }
 
 async function fetchPublicReposPage(

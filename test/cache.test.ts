@@ -204,7 +204,71 @@ describe("snapshot consistency", () => {
     });
   });
 
-  it.each(["app", "other"])("only revokes recovery for the repo that became private (%s)", async (hidden) => {
+  it.each(["empty", "unrelated"])("blocks an in-flight public write after a private response with %s recovery", async (initial) => {
+    const store = memoryStore();
+    let phase = "public";
+    const sources = {
+      building: githubSource({
+        username: "owner",
+        repos: ["app", "other"],
+        fetch: async (url) => {
+          if (phase === "initial" && String(url).endsWith("/other")) {
+            return Response.json({ private: false });
+          }
+
+          if (phase !== "initial" && phase !== "offline" && String(url).endsWith("/app")) {
+            return Response.json({ private: phase === "private", description: "Old public details" });
+          }
+
+          return new Response(null, { status: 503 });
+        }
+      })
+    };
+    const client = definePresence({ cache: { store }, sources });
+
+    if (initial === "unrelated") {
+      phase = "initial";
+      expect((await client.getSnapshot()).cards[0]?.title).toBe("Other");
+      phase = "public";
+    }
+
+    let resume = () => {};
+    let notify = () => {};
+    const paused = new Promise<void>((resolve) => { notify = resolve; });
+    const gate = new Promise<void>((resolve) => { resume = resolve; });
+    const slow: PresenceStore = {
+      ...store,
+      async set(key, value, options) {
+        if (key === "portfolio-presence:snapshot") {
+          notify();
+          await gate;
+        }
+
+        await store.set(key, value, options);
+      }
+    };
+
+    const early = definePresence({ cache: { store: slow }, sources }).getSnapshot({ bypassCache: true });
+    await paused;
+    phase = "private";
+    const restricted = await client.getSnapshot({ bypassCache: true });
+    resume();
+    expect((await early).cards[0]?.title).toBe("App");
+    expect(JSON.stringify(restricted)).not.toMatch(/owner\/app|Old public details/);
+
+    phase = "offline";
+    const later = definePresence({ cache: { store }, sources });
+    expect(JSON.stringify(await later.getSnapshot())).not.toMatch(/owner\/app|Old public details/);
+    expect(JSON.stringify(await later.getSnapshot({ bypassCache: true }))).not.toMatch(/owner\/app|Old public details/);
+  });
+
+  it.each([
+    { hidden: "app", response: { private: true } },
+    { hidden: "app", response: null },
+    { hidden: "other", response: null },
+    { hidden: "app", response: { private: true, owner: null } },
+    { hidden: "other", response: { private: true } }
+  ])("only revokes recovery for $hidden with $response", async ({ hidden, response }) => {
     let phase = "initial";
     const store = memoryStore();
     const client = () => definePresence({
@@ -219,7 +283,7 @@ describe("snapshot consistency", () => {
             }
 
             if (phase === "restricted" && String(url).endsWith(`/${hidden}`)) {
-              return Response.json({ private: true });
+              return response ? Response.json(response) : new Response(null, { status: 404 });
             }
 
             return new Response(null, { status: 503 });
@@ -237,6 +301,36 @@ describe("snapshot consistency", () => {
 
     phase = "offline";
     expect((await client().getSnapshot({ bypassCache: true })).cards).toEqual(allowed);
+  });
+
+  it.each(["allowlist", "public"] as const)("retires unavailable %s repos before an outage", async (mode) => {
+    const store = memoryStore();
+    const repo = { name: "app", private: false };
+    const replies = [
+      Response.json(mode === "public" ? [repo] : repo),
+      mode === "public" ? Response.json([]) : new Response(null, { status: 404 }),
+      new Response(null, { status: 503 })
+    ];
+    const building = githubSource({
+      username: "owner",
+      ...(mode === "public" ? { mode } : { mode, repos: ["app"] }),
+      fetch: async () => {
+        const reply = replies.shift();
+
+        if (!reply) {
+          throw new Error("Unexpected request");
+        }
+
+        return reply;
+      }
+    });
+    const refresh = () => definePresence({ cache: { store }, sources: { building } })
+      .getSnapshot({ bypassCache: true });
+
+    expect((await refresh()).cards[0]?.title).toBe("App");
+    expect((await refresh()).cards).toEqual([]);
+    expect((await refresh()).cards).toEqual([]);
+    expect(replies).toHaveLength(0);
   });
 
   it("isolates returned cards and nested metadata from the cache and recovery", async () => {
