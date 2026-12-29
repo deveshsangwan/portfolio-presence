@@ -67,5 +67,10 @@ successful refresh. A zero last-good TTL clears both slots for every revised
 kind as well as the unversioned entries. Stores must provide read-after-write
 consistency.
 
+GitHub can confirm that a repository is private before a concurrent refresh
+finishes storing its public card. This advances the building revision even if
+no recovery entry exists yet. If an unrelated public card is still eligible
+for recovery, the revision retains only that entry by ID, preserving its TTL.
+
 When changing accounts, providers or visibility settings, rotate both cache
 keys together or clear the old namespace, including any separate CDN cache.
