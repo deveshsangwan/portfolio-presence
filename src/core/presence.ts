@@ -314,7 +314,7 @@ function normalizePresenceConfig(config: PresenceConfig): NormalizedPresenceConf
 }
 
 async function readRevision(store: PresenceStore, key: string) {
-  const value = await store.get<unknown>(key);
+  const value = (await store.get<unknown>(key)) ?? null;
 
   if (value !== null && typeof value !== "string") {
     throw new RangeError("An event revision key overlaps another store entry.");

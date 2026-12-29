@@ -46,6 +46,103 @@ describe("GitHub repository visibility", () => {
     expect(fetch).toHaveBeenCalledOnce();
   });
 
+  it("filters partial and conflicting public identities before selecting a card", async () => {
+    const building = githubSource({
+      mode: "public",
+      username: "owner",
+      excludeRepos: ["OWNER/hidden", "short"],
+      fetch: async () => Response.json([
+        { private: false, name: "Hidden" },
+        { private: false, name: "hidden", owner: { login: "Owner" } },
+        { private: false, full_name: "owner/Short" },
+        { private: false, full_name: "owner/visible", name: "hidden" },
+        { private: false, name: "foreign", owner: { login: "another" } },
+        { private: false, full_name: "owner/allowed" }
+      ])
+    });
+
+    await expect(building.getCard(context)).resolves.toMatchObject({
+      repo: "owner/allowed",
+      title: "Allowed"
+    });
+  });
+
+  it("rechecks owner-qualified exclusions on cached cards and recovery", async () => {
+    const store = memoryStore();
+    const client = (excludeRepos: string[]) => definePresence({
+      cache: { store },
+      sources: {
+        building: githubSource({
+          mode: "public",
+          username: "owner",
+          excludeRepos,
+          fetch: async () => excludeRepos.length
+            ? new Response(null, { status: 503 })
+            : Response.json([{ private: false, name: "Hidden" }])
+        })
+      }
+    });
+
+    expect((await client([]).getSnapshot()).cards[0]?.title).toBe("Hidden");
+    expect((await client(["OWNER/hidden"]).getSnapshot()).cards).toEqual([]);
+  });
+
+  it.each([
+    { private: false, title: "Renamed", repo: "team/old" },
+    { private: true, title: "Private project", repo: undefined }
+  ])("reuses a renamed repo across clients and outages (private $private)", async (scenario) => {
+    const store = memoryStore();
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(Response.json({
+        name: "renamed",
+        full_name: "team/renamed",
+        private: scenario.private
+      }))
+      .mockResolvedValue(new Response(null, { status: 503 }));
+    const client = () => definePresence({
+      cache: { store },
+      sources: {
+        building: githubSource({
+          username: "owner",
+          allowPrivate: true,
+          repos: [{ owner: "team", name: "old", href: "javascript:void(0)" }],
+          fetch
+        })
+      }
+    });
+
+    const first = await client().getSnapshot();
+    const card = first.cards[0];
+
+    expect(card?.title).toBe(scenario.title);
+    expect(card).not.toHaveProperty("href");
+    expect(card?.kind === "building" && card.repo).toBe(scenario.repo);
+    expect(await client().getSnapshot()).toEqual(first);
+    expect(fetch).toHaveBeenCalledOnce();
+
+    const recovered = await client().getSnapshot({ bypassCache: true });
+
+    expect(recovered.cards).toEqual([{ ...card, stale: true }]);
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it("accepts undefined misses from JavaScript stores for event revisions", async () => {
+    const store = memoryStore();
+    const get = store.get;
+    vi.spyOn(store, "get").mockImplementation(async (key) => (await get(key)) ?? undefined);
+    const building = githubSource({
+      username: "owner",
+      mode: "public",
+      fetch: async () => Response.json([{ private: false, name: "app" }])
+    });
+    const client = definePresence({ cache: { store }, sources: { building } });
+
+    const first = await client.getSnapshot();
+
+    expect(first.cards[0]?.title).toBe("App");
+    expect(await client.getSnapshot({ now: new Date(Date.now() + 1000) })).toEqual(first);
+  });
+
   it("drops a cached private alias when private repositories are disabled", async () => {
     const store = memoryStore();
     const client = (allowPrivate: boolean) => definePresence({
