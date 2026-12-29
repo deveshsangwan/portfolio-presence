@@ -40,6 +40,11 @@ Use `refreshIntervalMs` for polling. The hook pauses that interval while the pag
 is hidden and refreshes when the page becomes visible or the window regains focus.
 It also exposes `refresh()` for manual updates.
 
+Changing the endpoint cancels the active request and fetches the new endpoint.
+Even a saved `refresh` callback uses the current endpoint. You can pass an inline
+`fetcher` function. Changing that function alone leaves any active request
+running and takes effect on the next request.
+
 The hook validates successful JSON responses before replacing the snapshot. If a
 request fails or returns an invalid snapshot, `status` becomes `"error"`, `error`
 contains the failure, and `snapshot` retains the last valid data. A later valid
