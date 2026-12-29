@@ -1,4 +1,4 @@
-import { PresenceError } from "./errors";
+import { eventError, PresenceError } from "./errors";
 import type { JsonRecord, JsonValue } from "./types";
 
 export type WithoutUndefined<TValue extends Record<string, unknown>> = {
@@ -69,10 +69,7 @@ export function parseTimestamp(value: Date | string | undefined, fallback: Date)
   const parsed = value instanceof Date ? value : new Date(value);
 
   if (Number.isNaN(parsed.getTime())) {
-    throw new PresenceError("Invalid timestamp.", {
-      code: "invalid_timestamp",
-      status: 400
-    });
+    throw eventError("invalidTimestamp");
   }
 
   return parsed;

@@ -1,4 +1,4 @@
-import { PresenceError } from "../core/errors";
+import { eventError } from "../core/errors";
 import { setStoreValue } from "../core/store";
 import type {
   PlayedInput,
@@ -58,10 +58,7 @@ function normalizePlayedInput(
   const title = cleanString(input.title, 120);
 
   if (!title) {
-    throw new PresenceError("Game title is required.", {
-      code: "played_title_required",
-      status: 400
-    });
+    throw eventError("missingGameTitle");
   }
 
   const occurredAt = parseTimestamp(input.occurredAt, now);
