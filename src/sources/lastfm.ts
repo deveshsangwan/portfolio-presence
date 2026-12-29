@@ -126,14 +126,12 @@ function dateFromUnixSeconds(date: unknown) {
 function isAllowedTrack(title: string, artist: string | undefined, options: LastFmSourceOptions) {
   const artistName = artist?.toLowerCase();
   const name = title.toLowerCase();
-  const blockedArtists = new Set(options.blockedArtists?.map((value) => value.toLowerCase()));
-  const blockedTracks = new Set(options.blockedTracks?.map((value) => value.toLowerCase()));
 
-  if (artistName && blockedArtists.has(artistName)) {
+  if (artistName && options.blockedArtists?.some((value) => value.toLowerCase() === artistName)) {
     return false;
   }
 
-  if (name && blockedTracks.has(name)) {
+  if (name && options.blockedTracks?.some((value) => value.toLowerCase() === name)) {
     return false;
   }
 

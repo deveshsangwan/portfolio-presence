@@ -42,14 +42,12 @@ export function usePresence(
   );
   const activeRequest = useRef<ActivePresenceRequest | null>(null);
   const isMounted = useRef(false);
-  const mountPolicy = useRef({
-    hasInitialSnapshot: options.initialSnapshot !== undefined,
-    revalidateOnMount: options.revalidateOnMount === true
-  });
+  const shouldRefreshOnMount = useRef(
+    options.initialSnapshot === undefined || options.revalidateOnMount === true
+  );
   const pendingLifecycleRefresh = useRef<ActivePresenceRequest | null>(null);
   const currentEndpoint = useRef(endpoint);
   const currentFetcher = useRef(options.fetcher);
-  const requestGeneration = useRef(0);
 
   const cancelActiveRequest = useCallback(() => {
     const request = activeRequest.current;
@@ -58,7 +56,6 @@ export function usePresence(
       return;
     }
 
-    requestGeneration.current += 1;
     request.controller.abort();
     activeRequest.current = null;
   }, []);
@@ -75,9 +72,6 @@ export function usePresence(
     const requestEndpoint = currentEndpoint.current;
     const requestFetcher = currentFetcher.current;
     const controller = new AbortController();
-    const generation = ++requestGeneration.current;
-    const isCurrentRequest = () =>
-      generation === requestGeneration.current && !controller.signal.aborted;
 
     setStatus((current) => (current === "success" ? current : "loading"));
     setError(null);
@@ -89,7 +83,7 @@ export function usePresence(
           signal: controller.signal
         });
 
-        if (!isCurrentRequest()) {
+        if (controller.signal.aborted) {
           return;
         }
 
@@ -99,7 +93,7 @@ export function usePresence(
 
         const nextSnapshot: unknown = await response.json();
 
-        if (!isCurrentRequest()) {
+        if (controller.signal.aborted) {
           return;
         }
 
@@ -110,7 +104,7 @@ export function usePresence(
         setSnapshot(nextSnapshot);
         setStatus("success");
       } catch (caught) {
-        if (!isCurrentRequest()) {
+        if (controller.signal.aborted) {
           return;
         }
 
@@ -155,7 +149,7 @@ export function usePresence(
 
       pendingLifecycleRefresh.current = null;
 
-      if (isMounted.current && document.visibilityState !== "hidden") {
+      if (document.visibilityState !== "hidden") {
         void refresh();
       }
     });
@@ -178,18 +172,15 @@ export function usePresence(
 
   // Update request ownership before consumers can refresh in their layout effects.
   useLayoutEffect(() => {
-    if (currentEndpoint.current !== endpoint) {
+    const endpointChanged = currentEndpoint.current !== endpoint;
+
+    if (endpointChanged) {
       currentEndpoint.current = endpoint;
       pendingLifecycleRefresh.current = null;
       cancelActiveRequest();
-      void refresh();
-      return;
     }
 
-    if (
-      !mountPolicy.current.hasInitialSnapshot ||
-      mountPolicy.current.revalidateOnMount
-    ) {
+    if (endpointChanged || shouldRefreshOnMount.current) {
       void refresh();
     }
   }, [cancelActiveRequest, endpoint, refresh]);
@@ -199,10 +190,6 @@ export function usePresence(
     let wasPageHidden = document.visibilityState === "hidden";
 
     const stopInterval = () => {
-      if (interval === undefined) {
-        return;
-      }
-
       window.clearInterval(interval);
       interval = undefined;
     };

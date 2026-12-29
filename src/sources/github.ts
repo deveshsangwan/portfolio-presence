@@ -103,16 +103,19 @@ function createGitHubSource(
     source: sourceName,
 
     allowsCachedCard(card) {
-      // Earlier versions stored private descriptions but omitted the repo identifier.
       if (card.kind !== "building" || card.source !== sourceName) {
         return false;
       }
 
+      // Earlier versions stored private descriptions but omitted the repo identifier.
       if (!card.repo) {
-        return options.mode !== "public" && options.allowPrivate === true &&
-          card.description === undefined && normalizedRepos.some((repo) =>
-            (repo.label ?? "Private project") === card.title && repo.href === card.href
-          );
+        if (options.mode === "public" || options.allowPrivate !== true || card.description !== undefined) {
+          return false;
+        }
+
+        return normalizedRepos.some((repo) =>
+          (repo.label ?? "Private project") === card.title && repo.href === card.href
+        );
       }
 
       if (options.mode === "public") {
@@ -189,7 +192,10 @@ async function fetchLatestPublicRepo(
 
     if (selected) {
       return {
-        config: normalizeRepoResponseConfig(selected, options.username),
+        config: {
+          name: selected.name ?? selected.full_name?.split("/")[1] ?? "repository",
+          owner: selected.owner?.login ?? options.username
+        },
         response: selected
       };
     }
@@ -374,18 +380,6 @@ function normalizeRepoConfig(repo: GitHubRepoConfig, username: string): Normaliz
     name: repo.name,
     owner: repo.owner ?? username
   });
-}
-
-function normalizeRepoResponseConfig(
-  repo: GitHubRepoResponse,
-  username: string
-): NormalizedRepoConfig {
-  const [fullOwner, fullName] = repo.full_name?.split("/") ?? [];
-
-  return {
-    name: repo.name ?? fullName ?? "repository",
-    owner: repo.owner?.login ?? fullOwner ?? username
-  };
 }
 
 function createExcludedRepoSet(excludeRepos: string[] | undefined) {
