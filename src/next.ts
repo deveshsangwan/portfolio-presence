@@ -1,4 +1,4 @@
-import { PresenceError } from "./core/errors";
+import { eventError, publicEventError } from "./core/errors";
 import type {
   ListeningInput,
   PlayedInput,
@@ -49,10 +49,7 @@ export function createListeningIngestHandler(
 ) {
   return createIngestHandler(options, (input) => {
     if (!isListeningInput(input)) {
-      throw new PresenceError("Invalid listening event.", {
-        code: "invalid_request",
-        status: 400
-      });
+      throw eventError("invalidListeningEvent");
     }
 
     if (typeof input.occurredAt === "string") {
@@ -60,10 +57,7 @@ export function createListeningIngestHandler(
     }
 
     if (!presence.recordListening) {
-      throw new PresenceError("The client does not support listening events.", {
-        code: "recording_not_supported",
-        status: 400
-      });
+      throw eventError("unsupportedListeningClient");
     }
 
     return presence.recordListening(input);
@@ -81,10 +75,7 @@ function isListeningInput(input: unknown): input is ListeningInput {
 
 function parsePlayedInput(input: unknown): PlayedInput {
   if (!isRecord(input) || typeof input.title !== "string") {
-    throw new PresenceError("Game title is required.", {
-      code: "played_title_required",
-      status: 400
-    });
+    throw eventError("missingGameTitle");
   }
 
   const { metadata, occurredAt, ...fields } = input;
@@ -102,7 +93,7 @@ function parsePlayedInput(input: unknown): PlayedInput {
     : occurredAt;
 
   if (timestamp !== undefined && typeof timestamp !== "string" && !(timestamp instanceof Date)) {
-    throw new PresenceError("Invalid timestamp.", { code: "invalid_timestamp", status: 400 });
+    throw eventError("invalidTimestamp");
   }
 
   return withoutUndefined({
@@ -154,11 +145,10 @@ function createIngestHandler(
         { status: 201 }
       );
     } catch (error) {
-      if (isClientError(error)) {
-        return json(
-          { ok: false, error: { code: error.code, message: error.message } },
-          { status: error.status }
-        );
+      const validationError = publicEventError(error);
+
+      if (validationError) {
+        return json({ ok: false, error: validationError }, { status: 400 });
       }
 
       return json(
@@ -167,21 +157,6 @@ function createIngestHandler(
       );
     }
   };
-}
-
-// The root and /next entry points bundle separate copies of PresenceError.
-function isClientError(error: unknown): error is PresenceError & { status: number } {
-  return (
-    error instanceof Error &&
-    error.name === "PresenceError" &&
-    "code" in error &&
-    typeof error.code === "string" &&
-    "status" in error &&
-    typeof error.status === "number" &&
-    Number.isInteger(error.status) &&
-    error.status >= 400 &&
-    error.status < 500
-  );
 }
 
 function json(body: unknown, init: ResponseInit = {}) {

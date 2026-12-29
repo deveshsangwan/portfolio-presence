@@ -1,4 +1,4 @@
-import { PresenceError } from "../core/errors";
+import { eventError } from "../core/errors";
 import { parseIsoDateTime } from "../core/iso-date-time";
 import { setStoreValue } from "../core/store";
 import type {
@@ -36,10 +36,7 @@ export function listeningEventSource(
       const artist = cleanString(input.artist, 120);
 
       if (!title || !artist) {
-        throw new PresenceError("Track title and artist are required.", {
-          code: "listening_track_required",
-          status: 400
-        });
+        throw eventError("missingTrack");
       }
 
       const occurredAt = input.occurredAt === undefined ? context.now : input.occurredAt;
@@ -65,7 +62,7 @@ export function parseListeningTimestamp(value: Date | string) {
   const timestamp = value instanceof Date ? value.getTime() : parseIsoDateTime(value);
 
   if (timestamp === null || Number.isNaN(timestamp)) {
-    throw new PresenceError("Invalid timestamp.", { code: "invalid_timestamp", status: 400 });
+    throw eventError("invalidTimestamp");
   }
 
   return new Date(timestamp);

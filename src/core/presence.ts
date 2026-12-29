@@ -1,4 +1,4 @@
-import { PresenceError } from "./errors";
+import { eventError } from "./errors";
 import {
   normalizeResolutionPlan,
   resolvePresenceSnapshot,
@@ -106,10 +106,7 @@ class Presence implements PresenceClient {
     const source = this.resolutionPlan[1].source;
 
     if (!isRecordableSource(source) || source.kind !== "playing") {
-      throw new PresenceError("The playing source does not support recording.", {
-        code: "recording_not_supported",
-        status: 400
-      });
+      throw eventError("unsupportedPlayingSource");
     }
 
     const card = await source.record(
@@ -126,10 +123,7 @@ class Presence implements PresenceClient {
     const source = this.resolutionPlan[2].source;
 
     if (!isRecordableSource(source) || source.kind !== "listening") {
-      throw new PresenceError("The listening source does not support recording.", {
-        code: "recording_not_supported",
-        status: 400
-      });
+      throw eventError("unsupportedListeningSource");
     }
 
     const card = await source.record(

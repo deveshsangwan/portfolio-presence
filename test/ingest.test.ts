@@ -4,7 +4,8 @@ import {
   listeningEventSource,
   memoryStore,
   playedEventSource,
-  PresenceError
+  PresenceError,
+  type PresenceStore
 } from "../src";
 import { createListeningIngestHandler, createPlayedIngestHandler } from "../src/next";
 
@@ -20,6 +21,17 @@ describe.each([
   { event: "played", createHandler: createPlayedIngestHandler },
   { event: "listening", createHandler: createListeningIngestHandler }
 ])("$event ingestion", ({ createHandler }) => {
+  function handlerWithStore(store: PresenceStore) {
+    const presence = definePresence({
+      sources: {
+        listening: listeningEventSource({ store }),
+        playing: playedEventSource({ store })
+      }
+    });
+
+    return createHandler(presence, { secret: "test" });
+  }
+
   it("rejects requests when a JavaScript client omits the secret", async () => {
     const options = { secret: "test" };
     Reflect.deleteProperty(options, "secret");
@@ -41,20 +53,34 @@ describe.each([
     });
   });
 
+  it("preserves public validation errors for invalid timestamps", async () => {
+    const post = handlerWithStore(memoryStore());
+
+    const response = await post(request(JSON.stringify({
+      title: "Track",
+      artist: "Artist",
+      occurredAt: "not a timestamp"
+    })));
+
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({
+      ok: false,
+      error: { code: "invalid_timestamp", message: "Invalid timestamp." }
+    });
+  });
+
   it.each([
     new SyntaxError("private backend details"),
+    new PresenceError("Invalid timestamp.", { code: "invalid_timestamp", status: 400 }),
+    new PresenceError("private backend details", { code: "store_denied", status: 403 }),
+    new PresenceError("private backend details", { code: "store_error", status: 400 }),
+    new PresenceError("private backend details", { code: "invalid_timestamp", status: 400 }),
     new PresenceError("private backend details", { code: "store_error", status: 503 })
   ])("keeps storage failures and their diagnostics on the server (%s)", async (failure) => {
     const store = memoryStore();
     vi.spyOn(store, "set").mockRejectedValue(failure);
 
-    const presence = definePresence({
-      sources: {
-        listening: listeningEventSource({ store }),
-        playing: playedEventSource({ store })
-      }
-    });
-    const post = createHandler(presence, { secret: "test" });
+    const post = handlerWithStore(store);
 
     const response = await post(request(JSON.stringify({ title: "Track", artist: "Artist" })));
 
