@@ -115,11 +115,11 @@ function createGitHubSource(
       }
 
       if (options.mode === "public") {
-        const excluded = createExcludedRepoSet(options.excludeRepos);
-        const [owner, name] = card.repo.split("/");
-
-        return owner?.toLowerCase() === options.username.toLowerCase() &&
-          !isExcludedRepo({ name: name ?? "", full_name: card.repo }, excluded);
+        return isVisibleRepoIdentity(
+          { full_name: card.repo },
+          options.username,
+          createExcludedRepoSet(options.excludeRepos)
+        );
       }
 
       const fullName = normalizeRepoKey(card.repo);
@@ -323,7 +323,7 @@ function repoToCard(
     href: isHttpUrl(href) ? href : undefined,
     kind: "building" as const,
     label: options.label ?? "Building",
-    repo: isPrivate ? undefined : selected.response.full_name ?? `${selected.config.owner}/${repoName}`,
+    repo: isPrivate ? undefined : `${selected.config.owner}/${selected.config.name}`,
     source: sourceName,
     title: selected.config.label ?? (isPrivate ? "Private project" : titleFromSlug(repoName)),
     updatedAt
@@ -348,7 +348,7 @@ function normalizeRepoConfig(repo: GitHubRepoConfig, username: string): Normaliz
   }
 
   return withoutUndefined({
-    href: repo.href,
+    href: isHttpUrl(repo.href) ? repo.href : undefined,
     label: repo.label,
     name: repo.name,
     owner: repo.owner ?? username
@@ -373,7 +373,7 @@ function createExcludedRepoSet(excludeRepos: string[] | undefined) {
 
 function isPublicRepoVisible(
   repo: GitHubRepoResponse,
-  options: GitHubPublicOptions,
+  options: GitHubCommonOptions & GitHubPublicOptions,
   excludedRepos: Set<string>
 ) {
   if (repo.private) {
@@ -388,19 +388,28 @@ function isPublicRepoVisible(
     return false;
   }
 
-  return !isExcludedRepo(repo, excludedRepos);
+  return isVisibleRepoIdentity(repo, options.username, excludedRepos);
 }
 
-function isExcludedRepo(
-  repo: Pick<GitHubRepoResponse, "name" | "full_name">,
+function isVisibleRepoIdentity(
+  repo: Pick<GitHubRepoResponse, "full_name" | "name" | "owner">,
+  username: string,
   excludedRepos: Set<string>
 ) {
-  const repoName = repo.name ? normalizeRepoKey(repo.name) : undefined;
-  const fullName = repo.full_name ? normalizeRepoKey(repo.full_name) : undefined;
+  const owner = normalizeRepoKey(username);
+  const name = normalizeRepoKey(repo.name ?? repo.full_name?.split("/")[1] ?? "");
 
-  return Boolean(
-    (repoName && excludedRepos.has(repoName)) || (fullName && excludedRepos.has(fullName))
-  );
+  if (!name || name.includes("/") || normalizeRepoKey(repo.owner?.login ?? username) !== owner) {
+    return false;
+  }
+
+  const identity = `${owner}/${name}`;
+
+  if (repo.full_name !== undefined && normalizeRepoKey(repo.full_name) !== identity) {
+    return false;
+  }
+
+  return !excludedRepos.has(name) && !excludedRepos.has(identity);
 }
 
 function normalizeRepoKey(repo: string) {

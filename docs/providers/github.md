@@ -28,6 +28,9 @@ Use the default allowlist mode when you want to choose exactly which repos can
 appear, or when you want to safely display a private repo with a public label.
 Use `"repo"` for a repo under `username` or `"owner/repo"` for a different owner.
 Empty segments and extra slashes cause a configuration error.
+For public allowlisted repositories, the card's `repo` keeps the configured
+owner and name across GitHub redirects. The default title and link follow the
+renamed repository. This lets the same allowlist reuse the card during an outage.
 
 ```ts
 githubSource({
