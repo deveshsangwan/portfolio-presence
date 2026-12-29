@@ -20,9 +20,10 @@ function request(body: string) {
 describe.each([
   { event: "played", createHandler: createPlayedIngestHandler },
   { event: "listening", createHandler: createListeningIngestHandler }
-])("$event ingestion", ({ createHandler }) => {
-  function handlerWithStore(store: PresenceStore) {
+])("$event ingestion", ({ event, createHandler }) => {
+  function handlerWithStore(store: PresenceStore, cache = store) {
     const presence = definePresence({
+      cache: { store: cache },
       sources: {
         listening: listeningEventSource({ store }),
         playing: playedEventSource({ store })
@@ -66,6 +67,25 @@ describe.each([
     expect(await response.json()).toEqual({
       ok: false,
       error: { code: "invalid_timestamp", message: "Invalid timestamp." }
+    });
+  });
+
+  it("reports a generic failure if invalidation fails after persistence", async () => {
+    const store = memoryStore();
+    const cache = memoryStore();
+    vi.spyOn(cache, "set").mockRejectedValue(
+      new PresenceError("cache permission denied", { code: "forbidden", status: 403 })
+    );
+    const post = handlerWithStore(store, cache);
+
+    const response = await post(request(JSON.stringify({ title: "Track", artist: "Artist" })));
+
+    const kind = event === "played" ? "playing" : "listening";
+    expect(await store.get(`portfolio-presence:${kind}:last`)).toMatchObject({ title: "Track" });
+    expect(response.status).toBe(500);
+    expect(await response.json()).toEqual({
+      ok: false,
+      error: { code: "internal_error", message: "Could not record event." }
     });
   });
 
