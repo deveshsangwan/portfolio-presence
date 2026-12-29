@@ -4,7 +4,7 @@ import type {
   ListeningPresenceCard,
   PresenceSource
 } from "../core/types";
-import { isHttpUrl, withoutUndefined } from "../core/utils";
+import { dateToIso, isHttpUrl, isRecord, withoutUndefined } from "../core/utils";
 
 export interface LastFmSourceOptions {
   apiBaseUrl?: string;
@@ -18,43 +18,16 @@ export interface LastFmSourceOptions {
   nowPlayingLabel?: string;
 }
 
-interface LastFmRecentTracksResponse {
-  error?: number;
-  message?: string;
-  recenttracks?: {
-    track?: LastFmTrack[] | LastFmTrack;
-  };
-}
-
-interface LastFmImage {
-  "#text"?: string;
-  size?: string;
-}
-
-interface LastFmTrack {
-  "@attr"?: {
-    nowplaying?: string;
-  };
-  album?: {
-    "#text"?: string;
-  };
-  artist?: {
-    "#text"?: string;
-  };
-  date?: {
-    uts?: string;
-  };
-  image?: LastFmImage[];
-  name?: string;
-  url?: string;
-}
-
 export function lastFmSource(
   options: LastFmSourceOptions
 ): PresenceSource<ListeningPresenceCard> {
   return {
     kind: "listening",
     source: options.sourceName ?? "lastfm",
+
+    allowsCachedCard(card) {
+      return card.kind === "listening" && isAllowedTrack(card.title, card.artist, options);
+    },
 
     async getCard(context) {
       const fetchImpl = options.fetch ?? context.fetch;
@@ -67,45 +40,41 @@ export function lastFmSource(
         });
       }
 
-      const payload = (await response.json()) as LastFmRecentTracksResponse;
+      const payload: unknown = await response.json();
 
-      if (payload.error) {
-        throw new PresenceError(payload.message ?? "Last.fm API returned an error.", {
-          code: "lastfm_api_error",
-          status: 502
+      for (const track of readTracks(payload)) {
+        if (!isRecord(track) || typeof track.name !== "string" || !track.name.trim()) {
+          continue;
+        }
+
+        const artist = readText(track.artist);
+
+        if ((track.artist !== undefined && !artist) || !isAllowedTrack(track.name, artist, options)) {
+          continue;
+        }
+
+        const isNowPlaying = isRecord(track["@attr"]) && track["@attr"].nowplaying === "true";
+        const updatedAt = isNowPlaying
+          ? context.now.toISOString()
+          : dateFromUnixSeconds(track.date);
+
+        return withoutUndefined({
+          album: readText(track.album),
+          artist,
+          href: typeof track.url === "string" && isHttpUrl(track.url) ? track.url : undefined,
+          image: selectLargestImage(track.image),
+          isNowPlaying,
+          kind: "listening" as const,
+          label: isNowPlaying
+            ? options.nowPlayingLabel ?? "Listening to"
+            : options.recentLabel ?? "Listened to",
+          source: options.sourceName ?? "lastfm",
+          title: track.name,
+          updatedAt
         });
       }
 
-      const tracks = normalizeTracks(payload.recenttracks?.track);
-      const track = tracks.find((candidate) => isAllowedTrack(candidate, options));
-
-      if (!track?.name) {
-        return null;
-      }
-
-      const isNowPlaying = track["@attr"]?.nowplaying === "true";
-      const artist = track.artist?.["#text"];
-      const album = track.album?.["#text"];
-      const href = isHttpUrl(track.url) ? track.url : undefined;
-      const image = selectLargestImage(track.image);
-      const updatedAt = isNowPlaying
-        ? context.now.toISOString()
-        : dateFromUnixSeconds(track.date?.uts);
-
-      return withoutUndefined({
-        album: album || undefined,
-        artist: artist || undefined,
-        href,
-        image,
-        isNowPlaying,
-        kind: "listening" as const,
-        label: isNowPlaying
-          ? options.nowPlayingLabel ?? "Listening to"
-          : options.recentLabel ?? "Listened to",
-        source: options.sourceName ?? "lastfm",
-        title: track.name,
-        updatedAt
-      });
+      return null;
     }
   };
 }
@@ -120,27 +89,47 @@ function createLastFmUrl(options: LastFmSourceOptions) {
   return url;
 }
 
-function dateFromUnixSeconds(value: string | undefined) {
-  if (!value) {
-    return undefined;
+function readTracks(payload: unknown): unknown[] {
+  if (isRecord(payload) && payload.error) {
+    const message = typeof payload.message === "string" ? payload.message : "Last.fm API returned an error.";
+
+    throw new PresenceError(message, { code: "lastfm_api_error", status: 502 });
   }
 
-  const timestamp = Number(value);
-
-  if (!Number.isFinite(timestamp)) {
-    return undefined;
+  if (!isRecord(payload) || !isRecord(payload.recenttracks)) {
+    throw new PresenceError("Last.fm API returned an invalid response.", {
+      code: "lastfm_invalid_response",
+      status: 502
+    });
   }
 
-  return new Date(timestamp * 1000).toISOString();
+  const track = payload.recenttracks.track;
+  return Array.isArray(track) ? track : [track];
 }
 
-function isAllowedTrack(track: LastFmTrack, options: LastFmSourceOptions) {
-  const artist = track.artist?.["#text"]?.toLowerCase();
-  const name = track.name?.toLowerCase();
+function readText(value: unknown) {
+  if (!isRecord(value) || typeof value["#text"] !== "string") {
+    return undefined;
+  }
+
+  return value["#text"] || undefined;
+}
+
+function dateFromUnixSeconds(date: unknown) {
+  if (!isRecord(date) || typeof date.uts !== "string" || !date.uts.trim()) {
+    return undefined;
+  }
+
+  return dateToIso(new Date(Number(date.uts) * 1000));
+}
+
+function isAllowedTrack(title: string, artist: string | undefined, options: LastFmSourceOptions) {
+  const artistName = artist?.toLowerCase();
+  const name = title.toLowerCase();
   const blockedArtists = new Set(options.blockedArtists?.map((value) => value.toLowerCase()));
   const blockedTracks = new Set(options.blockedTracks?.map((value) => value.toLowerCase()));
 
-  if (artist && blockedArtists.has(artist)) {
+  if (artistName && blockedArtists.has(artistName)) {
     return false;
   }
 
@@ -151,23 +140,10 @@ function isAllowedTrack(track: LastFmTrack, options: LastFmSourceOptions) {
   return true;
 }
 
-function normalizeTracks(track: LastFmTrack[] | LastFmTrack | undefined) {
-  if (!track) {
-    return [];
-  }
-
-  return Array.isArray(track) ? track : [track];
-}
-
-function selectLargestImage(images: LastFmImage[] | undefined) {
-  if (!images) {
+function selectLargestImage(images: unknown) {
+  if (!Array.isArray(images)) {
     return undefined;
   }
 
-  const image = [...images]
-    .reverse()
-    .map((candidate) => candidate["#text"])
-    .find((candidate) => isHttpUrl(candidate));
-
-  return image;
+  return images.map(readText).reverse().find(isHttpUrl);
 }

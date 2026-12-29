@@ -66,11 +66,12 @@ export function normalizeResolutionPlan(config: PresenceConfig): ResolutionPlan 
 export async function resolvePresenceSnapshot(
   plan: ResolutionPlan,
   context: PresenceContext,
-  lastGood: RecoveryCards
+  lastGood: RecoveryCards,
+  invalidate: (kind: PresenceKind, retain: boolean) => Promise<void>
 ): Promise<PresenceSnapshot> {
-  const building = await resolveKind(plan[0], context, lastGood);
-  const playing = await resolveKind(plan[1], context, lastGood);
-  const listening = await resolveKind(plan[2], context, lastGood);
+  const building = await resolveKind(plan[0], context, lastGood, invalidate);
+  const playing = await resolveKind(plan[1], context, lastGood, invalidate);
+  const listening = await resolveKind(plan[2], context, lastGood, invalidate);
   const resolutions = [building, playing, listening] as const;
 
   return {
@@ -87,20 +88,38 @@ export async function resolvePresenceSnapshot(
 async function resolveKind(
   entry: ResolutionPlanEntry,
   context: PresenceContext,
-  lastGood: RecoveryCards
+  lastGood: RecoveryCards,
+  invalidate: (kind: PresenceKind, retain: boolean) => Promise<void>
 ): Promise<KindResolution> {
-  const outcome = await executeSource(entry, context);
+  const lastGoodCard = lastGood[entry.kind];
+  let hasRevocation = false;
+  let isPreviousRevoked = false;
+  const outcome = await executeSource(entry, {
+    ...context,
+    revokeRecovery(matches) {
+      hasRevocation = true;
+
+      if (lastGoodCard && matches(lastGoodCard)) {
+        isPreviousRevoked = true;
+      }
+    }
+  });
+
+  if (hasRevocation) {
+    const canRetainPrevious = !isPreviousRevoked && Boolean(lastGoodCard) && outcome.type !== "fresh";
+
+    await invalidate(entry.kind, canRetainPrevious);
+  }
 
   if (outcome.type === "fresh") {
     return cardResolution("fresh", outcome.card);
   }
 
-  if (outcome.type === "failed") {
-    const lastGoodCard = lastGood[entry.kind];
-
-    if (lastGoodCard) {
-      return cardResolution("stale", { ...lastGoodCard, stale: true });
-    }
+  if (
+    outcome.type === "failed" && !isPreviousRevoked && lastGoodCard &&
+    (entry.source?.allowsCachedCard?.(lastGoodCard) ?? true)
+  ) {
+    return cardResolution("stale", { ...lastGoodCard, stale: true });
   }
 
   if (entry.fallback) {
@@ -135,7 +154,7 @@ async function executeSource(
     }
 
     return {
-      card: { ...card, stale: false },
+      card: withoutUndefined({ ...card, stale: false }),
       type: "fresh"
     };
   } catch (error) {

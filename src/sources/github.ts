@@ -2,9 +2,10 @@ import { PresenceError } from "../core/errors";
 import type {
   BuildingPresenceCard,
   FetchLike,
+  PresenceContext,
   PresenceSource
 } from "../core/types";
-import { isHttpUrl, titleFromSlug, withoutUndefined } from "../core/utils";
+import { hasOptionalStrings, isHttpUrl, isRecord, titleFromSlug, withoutUndefined } from "../core/utils";
 
 export type GitHubRepoConfig =
   | string
@@ -57,7 +58,7 @@ interface GitHubRepoResponse {
   owner?: {
     login?: string;
   };
-  private?: boolean;
+  private: boolean;
   pushed_at?: string | null;
   updated_at?: string | null;
 }
@@ -83,14 +84,17 @@ export function githubSource(options: GitHubSourceOptions): PresenceSource<Build
 
   const normalizedRepos = options.repos.map((repo) => normalizeRepoConfig(repo, options.username));
 
-  return createGitHubSource(options, (fetchImpl) =>
-    fetchLatestAllowlistedRepo(normalizedRepos, options, fetchImpl)
+  return createGitHubSource(
+    options,
+    (fetchImpl, context) => fetchLatestAllowlistedRepo(normalizedRepos, options, fetchImpl, context),
+    normalizedRepos
   );
 }
 
 function createGitHubSource(
   options: GitHubSourceOptions,
-  resolveRepo: (fetchImpl: FetchLike) => Promise<SelectedGitHubRepo | null>
+  resolveRepo: (fetchImpl: FetchLike, context: PresenceContext) => Promise<SelectedGitHubRepo | null>,
+  normalizedRepos: NormalizedRepoConfig[] = []
 ): PresenceSource<BuildingPresenceCard> {
   const sourceName = options.sourceName ?? "github";
 
@@ -98,11 +102,43 @@ function createGitHubSource(
     kind: "building",
     source: sourceName,
 
+    allowsCachedCard(card) {
+      // Earlier versions stored private descriptions but omitted the repo identifier.
+      if (card.kind !== "building" || card.source !== sourceName) {
+        return false;
+      }
+
+      if (!card.repo) {
+        return options.mode !== "public" && options.allowPrivate === true &&
+          card.description === undefined && normalizedRepos.some((repo) =>
+            (repo.label ?? "Private project") === card.title && repo.href === card.href
+          );
+      }
+
+      if (options.mode === "public") {
+        return isVisibleRepoIdentity(
+          { full_name: card.repo },
+          options.username,
+          createExcludedRepoSet(options.excludeRepos)
+        );
+      }
+
+      const fullName = normalizeRepoKey(card.repo);
+
+      return normalizedRepos.some((repo) =>
+        normalizeRepoKey(`${repo.owner}/${repo.name}`) === fullName
+      );
+    },
+
     async getCard(context) {
       const fetchImpl = options.fetch ?? context.fetch;
-      const selected = await resolveRepo(fetchImpl);
+      const selected = await resolveRepo(fetchImpl, context);
 
       if (!selected) {
+        if (options.mode === "public") {
+          context.revokeRecovery?.(() => true);
+        }
+
         return null;
       }
 
@@ -114,21 +150,16 @@ function createGitHubSource(
 async function fetchLatestAllowlistedRepo(
   normalizedRepos: NormalizedRepoConfig[],
   options: GitHubCommonOptions & GitHubAllowlistOptions,
-  fetchImpl: FetchLike
+  fetchImpl: FetchLike,
+  context: PresenceContext
 ) {
   const repos = await Promise.allSettled(
-    normalizedRepos.map((repo) => fetchRepo(repo, options, fetchImpl))
+    normalizedRepos.map((repo) => fetchRepo(repo, options, fetchImpl, context))
   );
 
   const visibleRepos = repos
     .flatMap((result) => (result.status === "fulfilled" && result.value ? [result.value] : []))
-    .filter((repo) => {
-      if (!repo.response.private) {
-        return true;
-      }
-
-      return Boolean(options.allowPrivate);
-    });
+    .filter((repo) => !repo.response.private || options.allowPrivate);
 
   if (visibleRepos.length === 0) {
     const firstError = repos.find((result) => result.status === "rejected");
@@ -174,7 +205,8 @@ async function fetchLatestPublicRepo(
 async function fetchRepo(
   config: NormalizedRepoConfig,
   options: GitHubCommonOptions,
-  fetchImpl: FetchLike
+  fetchImpl: FetchLike,
+  context: PresenceContext
 ) {
   const baseUrl = options.apiBaseUrl ?? "https://api.github.com";
   const response = await fetchImpl(`${baseUrl}/repos/${config.owner}/${config.name}`, {
@@ -182,6 +214,8 @@ async function fetchRepo(
   });
 
   if (response.status === 404) {
+    revokePublicRepo(context, options, config);
+
     return null;
   }
 
@@ -192,10 +226,31 @@ async function fetchRepo(
     });
   }
 
-  return {
-    config,
-    response: (await response.json()) as GitHubRepoResponse
-  };
+  const payload: unknown = await response.json();
+
+  // A broken optional field cannot undo GitHub's explicit visibility decision.
+  if (isRecord(payload) && payload.private === true) {
+    revokePublicRepo(context, options, config);
+  }
+
+  if (!isGitHubRepo(payload)) {
+    throw invalidGitHubResponse();
+  }
+
+  return { config, response: payload };
+}
+
+function revokePublicRepo(
+  context: PresenceContext,
+  options: GitHubCommonOptions,
+  config: NormalizedRepoConfig
+) {
+  const identity = normalizeRepoKey(`${config.owner}/${config.name}`);
+
+  context.revokeRecovery?.((card) =>
+    card.kind === "building" && card.source === (options.sourceName ?? "github") &&
+    normalizeRepoKey(card.repo ?? "") === identity
+  );
 }
 
 async function fetchPublicReposPage(
@@ -225,12 +280,39 @@ async function fetchPublicReposPage(
     });
   }
 
-  const repos = (await response.json()) as GitHubRepoResponse[];
+  const repos: unknown = await response.json();
+
+  if (!Array.isArray(repos)) {
+    throw invalidGitHubResponse();
+  }
 
   return {
     hasNextPage: hasNextLink(response.headers) || repos.length === PUBLIC_REPOS_PER_PAGE,
-    repos
+    repos: repos.filter(isGitHubRepo)
   };
+}
+
+function invalidGitHubResponse() {
+  return new PresenceError("GitHub API returned an invalid response.", {
+    code: "github_invalid_response",
+    status: 502
+  });
+}
+
+function isGitHubRepo(value: unknown): value is GitHubRepoResponse {
+  if (!isRecord(value) || typeof value.private !== "boolean") {
+    return false;
+  }
+
+  return (
+    hasOptionalStrings(value, ["name", "full_name", "html_url"]) &&
+    (value.archived === undefined || typeof value.archived === "boolean") &&
+    (value.fork === undefined || typeof value.fork === "boolean") &&
+    (value.owner === undefined || (isRecord(value.owner) && hasOptionalStrings(value.owner, ["login"]))) &&
+    [value.description, value.pushed_at, value.updated_at].every(
+      (field) => field == null || typeof field === "string"
+    )
+  );
 }
 
 function githubHeaders(token: string | undefined) {
@@ -258,11 +340,11 @@ function repoToCard(
   const href = isPrivate ? selected.config.href : selected.config.href ?? selected.response.html_url;
 
   return withoutUndefined({
-    description: selected.response.description ?? undefined,
+    description: isPrivate ? undefined : selected.response.description ?? undefined,
     href: isHttpUrl(href) ? href : undefined,
     kind: "building" as const,
     label: options.label ?? "Building",
-    repo: isPrivate ? undefined : selected.response.full_name,
+    repo: isPrivate ? undefined : `${selected.config.owner}/${selected.config.name}`,
     source: sourceName,
     title: selected.config.label ?? (isPrivate ? "Private project" : titleFromSlug(repoName)),
     updatedAt
@@ -271,9 +353,9 @@ function repoToCard(
 
 function normalizeRepoConfig(repo: GitHubRepoConfig, username: string): NormalizedRepoConfig {
   if (typeof repo === "string") {
-    const [ownerOrName, maybeName] = repo.split("/");
+    const [ownerOrName, maybeName, extra] = repo.split("/");
 
-    if (!ownerOrName) {
+    if (!ownerOrName?.trim() || maybeName?.trim() === "" || extra !== undefined) {
       throw new PresenceError("Invalid GitHub repo config.", {
         code: "invalid_github_repo",
         status: 400
@@ -287,7 +369,7 @@ function normalizeRepoConfig(repo: GitHubRepoConfig, username: string): Normaliz
   }
 
   return withoutUndefined({
-    href: repo.href,
+    href: isHttpUrl(repo.href) ? repo.href : undefined,
     label: repo.label,
     name: repo.name,
     owner: repo.owner ?? username
@@ -312,7 +394,7 @@ function createExcludedRepoSet(excludeRepos: string[] | undefined) {
 
 function isPublicRepoVisible(
   repo: GitHubRepoResponse,
-  options: GitHubPublicOptions,
+  options: GitHubCommonOptions & GitHubPublicOptions,
   excludedRepos: Set<string>
 ) {
   if (repo.private) {
@@ -327,16 +409,28 @@ function isPublicRepoVisible(
     return false;
   }
 
-  return !isExcludedRepo(repo, excludedRepos);
+  return isVisibleRepoIdentity(repo, options.username, excludedRepos);
 }
 
-function isExcludedRepo(repo: GitHubRepoResponse, excludedRepos: Set<string>) {
-  const repoName = repo.name ? normalizeRepoKey(repo.name) : undefined;
-  const fullName = repo.full_name ? normalizeRepoKey(repo.full_name) : undefined;
+function isVisibleRepoIdentity(
+  repo: Pick<GitHubRepoResponse, "full_name" | "name" | "owner">,
+  username: string,
+  excludedRepos: Set<string>
+) {
+  const owner = normalizeRepoKey(username);
+  const name = normalizeRepoKey(repo.name ?? repo.full_name?.split("/")[1] ?? "");
 
-  return Boolean(
-    (repoName && excludedRepos.has(repoName)) || (fullName && excludedRepos.has(fullName))
-  );
+  if (!name || name.includes("/") || normalizeRepoKey(repo.owner?.login ?? username) !== owner) {
+    return false;
+  }
+
+  const identity = `${owner}/${name}`;
+
+  if (repo.full_name !== undefined && normalizeRepoKey(repo.full_name) !== identity) {
+    return false;
+  }
+
+  return !excludedRepos.has(name) && !excludedRepos.has(identity);
 }
 
 function normalizeRepoKey(repo: string) {
