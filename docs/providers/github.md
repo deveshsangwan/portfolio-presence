@@ -54,6 +54,11 @@ only considers repos listed in `repos`. Private repos are skipped unless
 name, GitHub URL and description. Their title defaults to `Private project`.
 Supply a public `label` and optional `href` to customize the card.
 
+When GitHub reports that a previously public allowlisted repository is
+private, the next refresh retires its public recovery card even if another
+request fails. A cache hit does not contact GitHub. Clear the cache after
+changing visibility if the update must take effect immediately.
+
 GitHub must report the repository's visibility. Public mode skips malformed
 rows. Allowlist mode treats a malformed response as a failed request and
 continues with other usable repositories.

@@ -2,6 +2,7 @@ import { PresenceError } from "../core/errors";
 import type {
   BuildingPresenceCard,
   FetchLike,
+  PresenceContext,
   PresenceSource
 } from "../core/types";
 import { hasOptionalStrings, isHttpUrl, isRecord, titleFromSlug, withoutUndefined } from "../core/utils";
@@ -85,14 +86,14 @@ export function githubSource(options: GitHubSourceOptions): PresenceSource<Build
 
   return createGitHubSource(
     options,
-    (fetchImpl) => fetchLatestAllowlistedRepo(normalizedRepos, options, fetchImpl),
+    (fetchImpl, context) => fetchLatestAllowlistedRepo(normalizedRepos, options, fetchImpl, context),
     normalizedRepos
   );
 }
 
 function createGitHubSource(
   options: GitHubSourceOptions,
-  resolveRepo: (fetchImpl: FetchLike) => Promise<SelectedGitHubRepo | null>,
+  resolveRepo: (fetchImpl: FetchLike, context: PresenceContext) => Promise<SelectedGitHubRepo | null>,
   normalizedRepos: NormalizedRepoConfig[] = []
 ): PresenceSource<BuildingPresenceCard> {
   const sourceName = options.sourceName ?? "github";
@@ -131,7 +132,7 @@ function createGitHubSource(
 
     async getCard(context) {
       const fetchImpl = options.fetch ?? context.fetch;
-      const selected = await resolveRepo(fetchImpl);
+      const selected = await resolveRepo(fetchImpl, context);
 
       if (!selected) {
         return null;
@@ -145,7 +146,8 @@ function createGitHubSource(
 async function fetchLatestAllowlistedRepo(
   normalizedRepos: NormalizedRepoConfig[],
   options: GitHubCommonOptions & GitHubAllowlistOptions,
-  fetchImpl: FetchLike
+  fetchImpl: FetchLike,
+  context: PresenceContext
 ) {
   const repos = await Promise.allSettled(
     normalizedRepos.map((repo) => fetchRepo(repo, options, fetchImpl))
@@ -157,6 +159,12 @@ async function fetchLatestAllowlistedRepo(
       if (!repo.response.private) {
         return true;
       }
+
+      const identity = normalizeRepoKey(`${repo.config.owner}/${repo.config.name}`);
+      context.revokeRecovery?.((card) =>
+        card.kind === "building" && card.source === (options.sourceName ?? "github") &&
+        normalizeRepoKey(card.repo ?? "") === identity
+      );
 
       return Boolean(options.allowPrivate);
     });

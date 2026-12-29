@@ -71,6 +71,8 @@ export interface PresenceSnapshot {
 }
 
 export interface PresenceContext {
+  /** Retire this source's last-good card if it is no longer safe to publish. */
+  revokeRecovery?: (matches: (card: PresenceCard) => boolean) => void;
   fetch: FetchLike;
   logger?: PresenceLogger;
   now: Date;
