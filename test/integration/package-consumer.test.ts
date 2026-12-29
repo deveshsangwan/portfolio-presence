@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { mkdtemp, mkdir, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
+import { SourceMap } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import {
@@ -33,10 +34,13 @@ describe("packed npm package", () => {
     await writeConsumerFiles(consumerDir);
 
     const configPath = path.join(consumerDir, "tsconfig.json");
-    execFileSync("pnpm", ["exec", "tsc-rs", "-p", configPath], {
+    const reactFixture = path.join(consumerDir, "react-consumer.tsx");
+    const checkedFiles = execFileSync("pnpm", ["exec", "tsc-rs", "-p", configPath, "--listFiles"], {
       cwd: root,
+      encoding: "utf8",
       stdio: "pipe"
     });
+    expect(checkedFiles.split(/\r?\n/).map(path.normalize)).toContain(reactFixture);
 
     // Published declarations must also work with the supported JavaScript compiler.
     const config = getParsedCommandLineOfConfigFile(configPath, {}, {
@@ -51,6 +55,8 @@ describe("packed npm package", () => {
     }
 
     const program = createProgram(config.fileNames, config.options);
+    expect(program.getSourceFile(reactFixture)).toBeDefined();
+
     const diagnostics = [...config.errors, ...getPreEmitDiagnostics(program)];
     const messages = diagnostics.map((diagnostic) =>
       flattenDiagnosticMessageText(diagnostic.messageText, "\n")
@@ -70,6 +76,24 @@ describe("packed npm package", () => {
 
     expect(output.trim()).toBe("ok");
   }, 15_000);
+
+  it("maps the client hook declaration back to its TypeScript source", async () => {
+    const consumerDir = await createConsumerProject();
+    const entry = path.join(consumerDir, "node_modules", "portfolio-presence", "dist", "react.js");
+    const bundle = await readFile(entry, "utf8");
+    const source = await readFile(path.join(root, "src", "react.ts"), "utf8");
+    const sourceMap = new SourceMap(JSON.parse(await readFile(`${entry}.map`, "utf8")));
+
+    expect(bundle).toMatch(/^["']use client["'];/);
+
+    const generatedLine = bundle.split("\n").findIndex((line) => line.startsWith("function usePresence("));
+    const originalLine = source.split("\n").findIndex((line) => line.startsWith("export function usePresence("));
+    expect(sourceMap.findEntry(generatedLine, 0)).toMatchObject({
+      generatedLine,
+      originalLine,
+      originalSource: "../src/react.ts"
+    });
+  });
 
   it("loads the Next example with WakaTime enabled and returns its public project", async () => {
     const consumerDir = await createConsumerProject();
@@ -325,7 +349,7 @@ async function writeConsumerFiles(dir: string) {
   );
 
   await writeFile(
-    path.join(dir, "consumer.tsx"),
+    path.join(dir, "react-consumer.tsx"),
     `
       import { usePresence } from "portfolio-presence/react";
 
