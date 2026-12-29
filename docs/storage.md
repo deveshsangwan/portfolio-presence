@@ -37,7 +37,8 @@ The store adapter owns the backend-specific operation. For example, a Redis
 adapter should translate a positive `ttlSeconds` into its client's expiry option
 (such as `EX`) and should write without an expiry when the option is omitted.
 Only fresh source cards update last-good recovery data. A refresh without a
-fresh card leaves recovery data and its expiry unchanged. Each kind uses a
+fresh card leaves recovery data and its expiry unchanged unless the provider
+revokes the card for privacy. Each kind uses a
 derived key in the form `<lastGoodKey>:<kind>`, so one kind cannot renew or
 overwrite another kind's recovery entry. A zero last-good TTL clears the
 derived keys and the legacy aggregate key.
@@ -52,14 +53,19 @@ stale reads from stores that cannot enforce physical TTLs.
 ## Recording and shared keys
 
 Clients reading and recording the same events must share a store, snapshot key
-and recovery base. Reserve `<snapshotKey>:revision:playing` and
-`<snapshotKey>:revision:listening` for the library. Keep event keys separate.
-Each recording replaces one persistent revision marker and invalidates the
-snapshot. A refresh already in progress can finish with its original data, but
-a later read ignores that snapshot if the revision has changed.
+and recovery base. Reserve `<snapshotKey>:revision:<kind>` for each of
+`building`, `playing` and `listening`. Keep event keys separate. A recording
+or a provider revoking a previously public card changes that kind's revision
+and invalidates the snapshot. A refresh already in progress can finish with
+its original data. Later reads ignore snapshots with superseded revisions.
 
-After an event is recorded, its recovery key includes the revision after the
-kind. A new recording retires that kind's previous recovery entry. Other kinds
-keep their own expiry. Stores must provide read-after-write consistency.
+After invalidation, recovery alternates between two keys per kind,
+`<lastGoodKey>:<kind>:0` and `<lastGoodKey>:<kind>:1`. Each entry includes
+the full revision. Reusing a key cannot make an old card current. A write
+delayed across multiple invalidations can displace recovery until the next
+successful refresh. A zero last-good TTL clears both slots for every revised
+kind as well as the unversioned entries. Stores must provide read-after-write
+consistency.
+
 When changing accounts, providers or visibility settings, rotate both cache
 keys together or clear the old namespace, including any separate CDN cache.

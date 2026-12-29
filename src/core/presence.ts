@@ -25,14 +25,13 @@ import type {
   RecordableListeningSource,
   RecordablePlayingSource
 } from "./types";
-import { assertFetch, withoutUndefined } from "./utils";
+import { assertFetch, isRecord, withoutUndefined } from "./utils";
 
 const DEFAULT_CACHE_KEY = "portfolio-presence:snapshot";
 const DEFAULT_LAST_GOOD_KEY = "portfolio-presence:snapshot:last-good";
 const DEFAULT_CACHE_TTL_SECONDS = 60;
 const PRESENCE_ORDER: PresenceKind[] = ["building", "playing", "listening"];
 
-type EventKind = "playing" | "listening";
 type Revisions = Partial<Record<PresenceKind, string | null>>;
 
 interface SnapshotCacheEntry {
@@ -42,7 +41,7 @@ interface SnapshotCacheEntry {
 }
 
 interface NormalizedCache {
-  revisionKeys: Record<EventKind, string>;
+  revisionKeys: Record<PresenceKind, string>;
   key: string;
   lastGoodKey: string;
   lastGoodTtlSeconds: number | undefined;
@@ -94,7 +93,8 @@ class Presence implements PresenceClient {
     const snapshot = await resolvePresenceSnapshot(
       this.resolutionPlan,
       this.createContext(now),
-      lastGood
+      lastGood,
+      (kind) => this.invalidateSnapshot(kind, revisions)
     );
 
     await this.writeCache(snapshot, now, revisions);
@@ -142,7 +142,7 @@ class Presence implements PresenceClient {
     return structuredClone(card);
   }
 
-  private async invalidateSnapshot(kind: EventKind) {
+  private async invalidateSnapshot(kind: PresenceKind, revisions?: Revisions) {
     if (!this.cache) {
       return;
     }
@@ -150,12 +150,22 @@ class Presence implements PresenceClient {
     // A delayed write can land after deletion, even in another process.
     const { key, lastGoodKey, revisionKeys, store } = this.cache;
     const previous = await readRevision(store, revisionKeys[kind]);
-    await store.set(revisionKeys[kind], crypto.randomUUID());
+
+    // Alternate two bounded slots so a late write cannot replace the next
+    // recording's recovery. The full revision guards against later slot reuse.
+    const slot = previous?.startsWith("0:") ? "1" : "0";
+    const revision = `${slot}:${crypto.randomUUID()}`;
+
+    await store.set(revisionKeys[kind], revision);
 
     await Promise.all([
       store.delete(key),
-      store.delete(createLastGoodKey(lastGoodKey, kind, previous))
+      ...recoveryKeysForKind(lastGoodKey, kind, true).map((recoveryKey) => store.delete(recoveryKey))
     ]);
+
+    if (revisions) {
+      revisions[kind] = revision;
+    }
   }
 
   private createContext(now: Date): PresenceContext {
@@ -178,6 +188,7 @@ class Presence implements PresenceClient {
     }
 
     if (
+      (entry.revisions?.building ?? null) !== revisions.building ||
       (entry.revisions?.playing ?? null) !== revisions.playing ||
       (entry.revisions?.listening ?? null) !== revisions.listening
     ) {
@@ -211,14 +222,16 @@ class Presence implements PresenceClient {
     const { lastGoodKey, store } = this.cache;
     const storedEntries = await Promise.all(
       this.resolutionPlan.map(async ({ kind }) => ({
-        card: await store.get<PresenceCard>(createLastGoodKey(lastGoodKey, kind, revisions[kind])),
+        card: await store.get<unknown>(createLastGoodKey(lastGoodKey, kind, revisions[kind])),
         kind
       }))
     );
 
     const cards: Partial<Record<PresenceKind, PresenceCard>> = {};
 
-    for (const { card, kind } of storedEntries) {
+    for (const { card: stored, kind } of storedEntries) {
+      const card = readRecoveryCard(stored, revisions[kind]);
+
       if (isPresenceCard(card) && card.kind === kind) {
         cards[kind] = card;
       }
@@ -257,7 +270,9 @@ class Presence implements PresenceClient {
     await Promise.all([
       store.delete(lastGoodKey),
       ...this.resolutionPlan.map(({ kind }) => {
-        return store.delete(createLastGoodKey(lastGoodKey, kind, revisions[kind]));
+        const keys = recoveryKeysForKind(lastGoodKey, kind, Boolean(revisions[kind]));
+
+        return Promise.all(keys.map((key) => store.delete(key)));
       })
     ]);
   }
@@ -289,14 +304,17 @@ class Presence implements PresenceClient {
     );
 
     await Promise.all(
-      freshCards.map(async (card) => {
-        const kind = card.kind;
+      freshCards.map(async (fresh) => {
+        const kind = fresh.kind;
         const revision = revisions[kind];
+        const card = revision ? { revision, card: fresh } : fresh;
         const recoveryKey = createLastGoodKey(lastGoodKey, kind, revision);
         await setStoreValue(store, recoveryKey, structuredClone(card), lastGoodTtlSeconds);
 
-        // Retire a superseded write without deleting a newer recording's recovery.
-        if (kind !== "building" && (await readRevision(store, revisionKeys[kind])) !== revision) {
+        // A later recording may already be reusing this slot.
+        const current = await readRevision(store, revisionKeys[kind]);
+
+        if (createLastGoodKey(lastGoodKey, kind, current) !== recoveryKey) {
           await store.delete(recoveryKey);
         }
       })
@@ -317,23 +335,44 @@ async function readRevision(store: PresenceStore, key: string) {
   const value = (await store.get<unknown>(key)) ?? null;
 
   if (value !== null && typeof value !== "string") {
-    throw new RangeError("An event revision key overlaps another store entry.");
+    throw new RangeError("A revision key overlaps another store entry.");
   }
 
   return value;
 }
 
 async function readRevisions({ revisionKeys, store }: NormalizedCache) {
-  const [playing, listening] = await Promise.all([
+  const [building, playing, listening] = await Promise.all([
+    readRevision(store, revisionKeys.building),
     readRevision(store, revisionKeys.playing),
     readRevision(store, revisionKeys.listening)
   ]);
 
-  return { playing, listening };
+  return { building, playing, listening };
 }
 
 function createLastGoodKey(baseKey: string, kind: PresenceKind, revision?: string | null) {
-  return revision ? `${baseKey}:${kind}:${revision}` : `${baseKey}:${kind}`;
+  const key = `${baseKey}:${kind}`;
+
+  if (!revision) {
+    return key;
+  }
+
+  return revision.startsWith("1:") ? `${key}:1` : `${key}:0`;
+}
+
+function recoveryKeysForKind(baseKey: string, kind: PresenceKind, includeSlots: boolean) {
+  const key = createLastGoodKey(baseKey, kind);
+
+  return includeSlots ? [key, `${key}:0`, `${key}:1`] : [key];
+}
+
+function readRecoveryCard(stored: unknown, revision?: string | null) {
+  if (!revision) {
+    return stored;
+  }
+
+  return isRecord(stored) && stored.revision === revision ? stored.card : null;
 }
 
 function findFreshCard(snapshot: PresenceSnapshot, kind: PresenceKind) {
@@ -366,12 +405,13 @@ function normalizeCache(
   const ttlSeconds = cache?.ttlSeconds ?? DEFAULT_CACHE_TTL_SECONDS;
   const lastGoodTtlSeconds = cache?.lastGoodTtlSeconds;
   const revisionKeys = {
+    building: `${key}:revision:building`,
     playing: `${key}:revision:playing`,
     listening: `${key}:revision:listening`
   };
   const recoveryKeys = [
     lastGoodKey,
-    ...PRESENCE_ORDER.map((kind) => createLastGoodKey(lastGoodKey, kind))
+    ...PRESENCE_ORDER.flatMap((kind) => recoveryKeysForKind(lastGoodKey, kind, true))
   ];
 
   if ([key, ...Object.values(revisionKeys)].some((candidate) => recoveryKeys.includes(candidate))) {
