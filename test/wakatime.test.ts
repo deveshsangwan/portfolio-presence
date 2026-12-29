@@ -10,6 +10,10 @@ const context = {
   now: new Date("2026-06-13T12:30:00.000Z")
 };
 
+function sourceWithFetch(fetch: FetchLike) {
+  return wakatimeSource({ apiKey: "secret", fetch, projects: ["portfolio-presence"] });
+}
+
 describe("wakatimeSource", () => {
   it("selects the newest allowed project and normalizes its timestamp", async () => {
     const fetchMock: FetchLike = async () =>
@@ -132,65 +136,17 @@ describe("wakatimeSource", () => {
   });
 
   it.each([
-    "https://example.test/projects/PRIVATE-CLIENT-PLATFORM",
-    "https://example.test/projects/PRIVATE%2DCLIENT%2DPLATFORM",
-    "https://example.test/projects?project=PRIVATE%2DCLIENT%2DPLATFORM"
-  ])("rejects an aliased link that contains the private project name %s", (href) => {
+    ["private-client-platform", "https://example.test/projects/PRIVATE-CLIENT-PLATFORM"],
+    ["private-client-platform", "https://example.test/projects/PRIVATE%2DCLIENT%2DPLATFORM"],
+    ["private-client-platform", "https://example.test/projects?project=PRIVATE%2DCLIENT%2DPLATFORM"],
+    ["private client platform", "https://example.test/projects?project=private+client+platform"],
+    ["private client platform", "https://example.test/projects?PRIVATE+CLIENT+PLATFORM=public"],
+    ["private%41platform", "https://example.test/projects/private%41platform"]
+  ])("rejects the private project name %s in an aliased link %s", (name, href) => {
     expect(() =>
       wakatimeSource({
         apiKey: "secret",
-        projects: [
-          {
-            href,
-            label: "Customer Platform",
-            name: "private-client-platform"
-          }
-        ]
-      })
-    ).toThrowError(
-      expect.objectContaining({
-        code: "invalid_wakatime_project",
-        message: "WakaTime project links must not contain an aliased project name.",
-        status: 400
-      })
-    );
-  });
-
-  it.each([
-    "https://example.test/projects?project=private+client+platform",
-    "https://example.test/projects?PRIVATE+CLIENT+PLATFORM=public"
-  ])("rejects a private project name in a form-encoded query %s", (href) => {
-    expect(() =>
-      wakatimeSource({
-        apiKey: "secret",
-        projects: [
-          {
-            href,
-            label: "Customer Platform",
-            name: "private client platform"
-          }
-        ]
-      })
-    ).toThrowError(
-      expect.objectContaining({
-        code: "invalid_wakatime_project",
-        message: "WakaTime project links must not contain an aliased project name.",
-        status: 400
-      })
-    );
-  });
-
-  it("rejects a raw private project name containing a percent escape", () => {
-    expect(() =>
-      wakatimeSource({
-        apiKey: "secret",
-        projects: [
-          {
-            href: "https://example.test/projects/private%41platform",
-            label: "Customer Platform",
-            name: "private%41platform"
-          }
-        ]
+        projects: [{ href, label: "Customer Platform", name }]
       })
     ).toThrowError(
       expect.objectContaining({
@@ -307,7 +263,7 @@ describe("wakatimeSource", () => {
     "2026-06-13 12:00:00.000Z"
   ])("ignores the parseable invalid datetime %s", async (lastHeartbeatAt) => {
     expect(Number.isNaN(Date.parse(lastHeartbeatAt))).toBe(false);
-    const fetchMock: FetchLike = async () =>
+    const source = sourceWithFetch(async () =>
       Response.json({
         data: [
           {
@@ -315,23 +271,14 @@ describe("wakatimeSource", () => {
             name: "portfolio-presence"
           }
         ]
-      });
-    const source = wakatimeSource({
-      apiKey: "secret",
-      fetch: fetchMock,
-      projects: ["portfolio-presence"]
-    });
+      })
+    );
 
     await expect(source.getCard(context)).resolves.toBeNull();
   });
 
   it("returns null for an empty project list", async () => {
-    const fetchMock: FetchLike = async () => Response.json({ data: [] });
-    const source = wakatimeSource({
-      apiKey: "secret",
-      fetch: fetchMock,
-      projects: ["portfolio-presence"]
-    });
+    const source = sourceWithFetch(async () => Response.json({ data: [] }));
 
     await expect(source.getCard(context)).resolves.toBeNull();
   });
@@ -364,7 +311,6 @@ describe("wakatimeSource", () => {
         url: "https://wakatime.example/api/v1/users/current/projects"
       }
     ]);
-    expect(requests[0]?.url).not.toContain("server-secret");
   });
 
   it.each(["not a url", "http://wakatime.example/api/v1"])(
@@ -399,12 +345,7 @@ describe("wakatimeSource", () => {
     ["provider error", { error: "unauthorized" }, "wakatime_api_error"],
     ["provider errors", { errors: [{ error: "rate limited" }] }, "wakatime_api_error"]
   ])("reports %s with a stable error code", async (_name, payload, code) => {
-    const fetchMock: FetchLike = async () => Response.json(payload);
-    const source = wakatimeSource({
-      apiKey: "secret",
-      fetch: fetchMock,
-      projects: ["portfolio-presence"]
-    });
+    const source = sourceWithFetch(async () => Response.json(payload));
 
     await expect(source.getCard(context)).rejects.toMatchObject({
       code,
@@ -413,15 +354,11 @@ describe("wakatimeSource", () => {
   });
 
   it("reports invalid JSON with a stable error code", async () => {
-    const fetchMock: FetchLike = async () =>
+    const source = sourceWithFetch(async () =>
       new Response("not json", {
         headers: { "Content-Type": "application/json" }
-      });
-    const source = wakatimeSource({
-      apiKey: "secret",
-      fetch: fetchMock,
-      projects: ["portfolio-presence"]
-    });
+      })
+    );
 
     await expect(source.getCard(context)).rejects.toMatchObject({
       code: "wakatime_invalid_response",
@@ -430,17 +367,9 @@ describe("wakatimeSource", () => {
   });
 
   it("reports HTTP and network failures with a stable error code", async () => {
-    const httpSource = wakatimeSource({
-      apiKey: "secret",
-      fetch: async () => new Response(null, { status: 429 }),
-      projects: ["portfolio-presence"]
-    });
-    const networkSource = wakatimeSource({
-      apiKey: "secret",
-      fetch: async () => {
-        throw new TypeError("connection reset");
-      },
-      projects: ["portfolio-presence"]
+    const httpSource = sourceWithFetch(async () => new Response(null, { status: 429 }));
+    const networkSource = sourceWithFetch(async () => {
+      throw new TypeError("connection reset");
     });
 
     await expect(httpSource.getCard(context)).rejects.toMatchObject({

@@ -7,6 +7,7 @@ import {
   playedEventSource,
   type BuildingPresenceCard,
   type FetchLike,
+  type GitHubPublicOptions,
   type ListeningPresenceCard,
   type PresenceCard,
   type PresenceConfig,
@@ -117,6 +118,25 @@ function createBuildingSnapshot(
       playing: { status: "disabled" }
     }
   };
+}
+
+function expectRecoveredBuildingAndListening(snapshot: PresenceSnapshot) {
+  expect(snapshot.cards).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        kind: "building",
+        stale: true,
+        title: "Investment Sync"
+      }),
+      expect.objectContaining({
+        kind: "listening",
+        stale: true,
+        title: "Second Track"
+      })
+    ])
+  );
+  expect(snapshot.sources.building.status).toBe("stale");
+  expect(snapshot.sources.listening.status).toBe("stale");
 }
 
 const resolutionPolicyCases = [
@@ -325,15 +345,10 @@ describe("definePresence", () => {
   });
 
   it("rejects a source assigned to the wrong presence kind", () => {
-    const mismatchedSource: PresenceSource<BuildingPresenceCard> = {
-      kind: "building",
-      source: "test",
-      async getCard() {
-        return freshBuildingCard;
-      }
+    const mismatchedSource: PresenceSource = {
+      ...freshBuildingSource,
+      kind: "listening"
     };
-
-    Object.defineProperty(mismatchedSource, "kind", { value: "listening" });
 
     expect(() =>
       definePresence({
@@ -346,17 +361,10 @@ describe("definePresence", () => {
 
   it("recovers when a source returns a card for another presence kind", async () => {
     const warn = vi.fn();
-    const mismatchedSource: PresenceSource<BuildingPresenceCard> = {
-      kind: "building",
-      source: "test",
-      async getCard() {
-        return freshBuildingCard;
-      }
+    const mismatchedSource: PresenceSource = {
+      ...freshBuildingSource,
+      getCard: async () => listeningCard("A Track")
     };
-
-    Object.defineProperty(mismatchedSource, "getCard", {
-      value: async () => listeningCard("A Track")
-    });
 
     const presence = definePresence({
       cache: false,
@@ -428,23 +436,10 @@ describe("definePresence", () => {
   });
 
   it("uses the last good card as stale when a source starts failing", async () => {
-    let shouldFail = false;
-    const source: PresenceSource<BuildingPresenceCard> = {
-      kind: "building",
-      source: "test",
-      async getCard() {
-        if (shouldFail) {
-          throw new Error("Provider down");
-        }
-
-        return {
-          kind: "building",
-          label: "Building",
-          source: "test",
-          title: "Investment Sync"
-        };
-      }
-    };
+    const source = scriptedSource<BuildingPresenceCard>("building", "test", [
+      freshBuildingCard,
+      new Error("Provider down")
+    ]);
 
     const store = memoryStore();
     const presence = definePresence({
@@ -461,7 +456,6 @@ describe("definePresence", () => {
       now: new Date("2026-06-13T10:00:00.000Z")
     });
 
-    shouldFail = true;
     const snapshot = await presence.getSnapshot({
       bypassCache: true,
       now: new Date("2026-06-13T10:01:00.000Z")
@@ -476,27 +470,12 @@ describe("definePresence", () => {
   });
 
   it("preserves a fresh card through an empty response and later failure", async () => {
-    let outcome: "empty" | "error" | "fresh" = "fresh";
-    const source: PresenceSource<BuildingPresenceCard> = {
-      kind: "building",
-      source: "test",
-      async getCard() {
-        if (outcome === "error") {
-          throw new Error("Provider down");
-        }
-
-        if (outcome === "empty") {
-          return null;
-        }
-
-        return {
-          kind: "building",
-          label: "Building",
-          source: "test",
-          title: "Investment Sync"
-        };
-      }
-    };
+    const source = scriptedSource<BuildingPresenceCard>("building", "test", [
+      freshBuildingCard,
+      null,
+      new Error("Provider down")
+    ]);
+    const getCard = vi.spyOn(source, "getCard");
 
     const presence = definePresence({
       cache: {
@@ -512,7 +491,6 @@ describe("definePresence", () => {
       now: new Date("2026-06-13T10:00:00.000Z")
     });
 
-    outcome = "empty";
     const emptySnapshot = await presence.getSnapshot({
       bypassCache: true,
       now: new Date("2026-06-13T10:01:00.000Z")
@@ -521,12 +499,12 @@ describe("definePresence", () => {
     expect(emptySnapshot.cards).toEqual([]);
     expect(emptySnapshot.sources.building.status).toBe("empty");
 
-    outcome = "error";
     const cachedEmptySnapshot = await presence.getSnapshot({
       now: new Date("2026-06-13T10:01:30.000Z")
     });
 
     expect(cachedEmptySnapshot).toEqual(emptySnapshot);
+    expect(getCard).toHaveBeenCalledTimes(2);
 
     const recoveredSnapshot = await presence.getSnapshot({
       bypassCache: true,
@@ -542,46 +520,16 @@ describe("definePresence", () => {
   });
 
   it("preserves last-good cards independently when another kind stays fresh", async () => {
-    let buildingOutcome: "empty" | "error" | "fresh" = "fresh";
-    let listeningShouldFail = false;
-    let track = "First Track";
-    const buildingSource: PresenceSource<BuildingPresenceCard> = {
-      kind: "building",
-      source: "test-building",
-      async getCard() {
-        if (buildingOutcome === "error") {
-          throw new Error("Provider down");
-        }
-
-        if (buildingOutcome === "empty") {
-          return null;
-        }
-
-        return {
-          kind: "building",
-          label: "Building",
-          source: "test-building",
-          title: "Investment Sync"
-        };
-      }
-    };
-
-    const listeningSource: PresenceSource<ListeningPresenceCard> = {
-      kind: "listening",
-      source: "test-listening",
-      async getCard() {
-        if (listeningShouldFail) {
-          throw new Error("Provider down");
-        }
-
-        return {
-          kind: "listening",
-          label: "Listening to",
-          source: "test-listening",
-          title: track
-        };
-      }
-    };
+    const buildingSource = scriptedSource<BuildingPresenceCard>("building", "test-building", [
+      { ...freshBuildingCard, source: "test-building" },
+      null,
+      new Error("Provider down")
+    ]);
+    const listeningSource = scriptedSource<ListeningPresenceCard>("listening", "test-listening", [
+      { ...listeningCard("First Track"), source: "test-listening" },
+      { ...listeningCard("Second Track"), source: "test-listening" },
+      new Error("Provider down")
+    ]);
 
     const presence = definePresence({
       cache: {
@@ -595,31 +543,11 @@ describe("definePresence", () => {
     });
 
     await presence.getSnapshot();
-
-    buildingOutcome = "empty";
-    track = "Second Track";
     await presence.getSnapshot({ bypassCache: true });
 
-    buildingOutcome = "error";
-    listeningShouldFail = true;
     const recoveredSnapshot = await presence.getSnapshot({ bypassCache: true });
 
-    expect(recoveredSnapshot.cards).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          kind: "building",
-          stale: true,
-          title: "Investment Sync"
-        }),
-        expect.objectContaining({
-          kind: "listening",
-          stale: true,
-          title: "Second Track"
-        })
-      ])
-    );
-    expect(recoveredSnapshot.sources.building.status).toBe("stale");
-    expect(recoveredSnapshot.sources.listening.status).toBe("stale");
+    expectRecoveredBuildingAndListening(recoveredSnapshot);
   });
 
   it("expires last-good cards independently by kind", async () => {
@@ -753,22 +681,7 @@ describe("definePresence", () => {
 
     const recoveredSnapshot = await failingPresence.getSnapshot({ bypassCache: true });
 
-    expect(recoveredSnapshot.cards).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          kind: "building",
-          stale: true,
-          title: "Investment Sync"
-        }),
-        expect.objectContaining({
-          kind: "listening",
-          stale: true,
-          title: "Second Track"
-        })
-      ])
-    );
-    expect(recoveredSnapshot.sources.building.status).toBe("stale");
-    expect(recoveredSnapshot.sources.listening.status).toBe("stale");
+    expectRecoveredBuildingAndListening(recoveredSnapshot);
   });
 
   it("keeps a fallback as fallback when its source later fails", async () => {
@@ -1209,23 +1122,11 @@ describe("definePresence", () => {
   });
 
   it("does not renew a positive last-good ttl during repeated failures", async () => {
-    let shouldFail = false;
-    const source: PresenceSource<BuildingPresenceCard> = {
-      kind: "building",
-      source: "test",
-      async getCard() {
-        if (shouldFail) {
-          throw new Error("Provider down");
-        }
-
-        return {
-          kind: "building",
-          label: "Building",
-          source: "test",
-          title: "Investment Sync"
-        };
-      }
-    };
+    const source = scriptedSource<BuildingPresenceCard>("building", "test", [
+      freshBuildingCard,
+      new Error("Provider down"),
+      new Error("Provider down")
+    ]);
 
     const store = recordingStore();
     const presence = definePresence({
@@ -1243,7 +1144,6 @@ describe("definePresence", () => {
 
     await presence.getSnapshot();
 
-    shouldFail = true;
     const firstFailure = await presence.getSnapshot({ bypassCache: true });
     const secondFailure = await presence.getSnapshot({ bypassCache: true });
 
@@ -1255,48 +1155,35 @@ describe("definePresence", () => {
     expect(store.writes.filter(({ key }) => key === "snapshot")).toHaveLength(3);
   });
 
-  it("forwards snapshot and last-good TTLs to the store", async () => {
-    const store = recordingStore();
-    const presence = definePresence({
-      cache: {
-        key: "snapshot",
-        lastGoodKey: "snapshot:last-good",
-        lastGoodTtlSeconds: 3600,
-        store,
-        ttlSeconds: 60
-      },
-      sources: {
-        building: freshBuildingSource
-      }
-    });
-
-    await presence.getSnapshot();
-
-    expect(store.writes).toEqual([
-      { key: "snapshot", ttlSeconds: 60 },
-      { key: "snapshot:last-good:building", ttlSeconds: 3600 }
-    ]);
-  });
-
-  it("keeps last-good snapshots persistent when no TTL is configured", async () => {
+  it.each([
+    {
+      name: "forwards snapshot and last-good TTLs to the store",
+      options: { lastGoodTtlSeconds: 3600 },
+      expectedLastGoodTtl: 3600
+    },
+    {
+      name: "keeps last-good snapshots persistent when no TTL is configured",
+      options: {},
+      expectedLastGoodTtl: undefined
+    }
+  ])("$name", async ({ options, expectedLastGoodTtl }) => {
     const store = recordingStore();
     const presence = definePresence({
       cache: {
         key: "snapshot",
         lastGoodKey: "snapshot:last-good",
         store,
-        ttlSeconds: 60
+        ttlSeconds: 60,
+        ...options
       },
-      sources: {
-        building: freshBuildingSource
-      }
+      sources: { building: freshBuildingSource }
     });
 
     await presence.getSnapshot();
 
     expect(store.writes).toEqual([
       { key: "snapshot", ttlSeconds: 60 },
-      { key: "snapshot:last-good:building", ttlSeconds: undefined }
+      { key: "snapshot:last-good:building", ttlSeconds: expectedLastGoodTtl }
     ]);
   });
 
@@ -1327,18 +1214,13 @@ describe("definePresence", () => {
     expect(store.writes).toEqual([]);
   });
 
-  it("rejects invalid cache TTLs before writing a snapshot", () => {
-    expect(() =>
-      definePresence({
-        cache: { ttlSeconds: Number.POSITIVE_INFINITY }
-      })
-    ).toThrow("ttlSeconds must be a finite number greater than or equal to 0.");
-
-    expect(() =>
-      definePresence({
-        cache: { lastGoodTtlSeconds: Number.NaN }
-      })
-    ).toThrow("ttlSeconds must be a finite number greater than or equal to 0.");
+  it.each([
+    { ttlSeconds: Number.POSITIVE_INFINITY },
+    { lastGoodTtlSeconds: Number.NaN }
+  ])("rejects invalid cache TTLs %p before writing a snapshot", (cache) => {
+    expect(() => definePresence({ cache })).toThrow(
+      "ttlSeconds must be a finite number greater than or equal to 0."
+    );
   });
 
   it.each([
@@ -1562,6 +1444,15 @@ describe("githubSource", () => {
     expect(JSON.stringify(snapshot)).not.toMatch(/private-work|Confidential client/);
   });
 
+  function getPublicGitHubCard(
+    fetch: FetchLike,
+    options: Omit<GitHubPublicOptions, "mode"> = {}
+  ) {
+    const source = githubSource({ fetch, mode: "public", username: "devesh", ...options });
+
+    return source.getCard({ fetch, now: new Date("2026-06-13T12:30:00.000Z") });
+  }
+
   it("chooses the latest public repo owned by the user in public mode", async () => {
     const fetchMock: FetchLike = async (input) => {
       expect(String(input)).toBe(
@@ -1580,16 +1471,7 @@ describe("githubSource", () => {
       ]);
     };
 
-    const source = githubSource({
-      fetch: fetchMock,
-      mode: "public",
-      username: "devesh"
-    });
-
-    const card = await source.getCard({
-      fetch: fetchMock,
-      now: new Date("2026-06-13T12:30:00.000Z")
-    });
+    const card = await getPublicGitHubCard(fetchMock);
 
     expect(card).toMatchObject({
       description: "Presence snapshots",
@@ -1626,16 +1508,8 @@ describe("githubSource", () => {
         }
       ]);
 
-    const source = githubSource({
-      excludeRepos: ["OLD-DEMO", "Devesh/Test-Repo"],
-      fetch: fetchMock,
-      mode: "public",
-      username: "devesh"
-    });
-
-    const card = await source.getCard({
-      fetch: fetchMock,
-      now: new Date("2026-06-13T12:30:00.000Z")
+    const card = await getPublicGitHubCard(fetchMock, {
+      excludeRepos: ["OLD-DEMO", "Devesh/Test-Repo"]
     });
 
     expect(card).toMatchObject({
@@ -1669,16 +1543,7 @@ describe("githubSource", () => {
         }
       ]);
 
-    const source = githubSource({
-      fetch: fetchMock,
-      mode: "public",
-      username: "devesh"
-    });
-
-    const card = await source.getCard({
-      fetch: fetchMock,
-      now: new Date("2026-06-13T12:30:00.000Z")
-    });
+    const card = await getPublicGitHubCard(fetchMock);
 
     expect(card).toMatchObject({
       repo: "devesh/current-project",
@@ -1706,17 +1571,9 @@ describe("githubSource", () => {
         }
       ]);
 
-    const source = githubSource({
-      fetch: fetchMock,
+    const card = await getPublicGitHubCard(fetchMock, {
       includeArchived: true,
-      includeForks: true,
-      mode: "public",
-      username: "devesh"
-    });
-
-    const card = await source.getCard({
-      fetch: fetchMock,
-      now: new Date("2026-06-13T12:30:00.000Z")
+      includeForks: true
     });
 
     expect(card).toMatchObject({
@@ -1762,16 +1619,7 @@ describe("githubSource", () => {
       ]);
     };
 
-    const source = githubSource({
-      fetch: fetchMock,
-      mode: "public",
-      username: "devesh"
-    });
-
-    const card = await source.getCard({
-      fetch: fetchMock,
-      now: new Date("2026-06-13T12:30:00.000Z")
-    });
+    const card = await getPublicGitHubCard(fetchMock);
 
     expect(pages).toEqual([
       "https://api.github.com/users/devesh/repos?type=owner&sort=pushed&direction=desc&per_page=100&page=1",
